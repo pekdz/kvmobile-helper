@@ -1,0 +1,670 @@
+#!/usr/bin/env python3
+"""
+KVMobile Helper for Linux (Wayland & X11).
+
+Zero external Python dependencies: uses Linux evdev (/dev/input/event*) and
+/dev/uinput to intercept Hyper+[ ... Hyper+] USB HID tunnel frames before the
+active input method, pastes UTF-8 text via wl-copy / xclip / xsel, and
+switches default PipeWire / PulseAudio devices via pactl / wpctl.
+"""
+
+import argparse
+import ctypes
+import fcntl
+import glob
+import os
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+# MARK: - Protocol Decoder (matches KVMCore/Input/HIDTextTunnel.swift)
+
+VERSION_MASK = 0xF0
+VERSION = 0x10
+COMMAND_VERSION = 0x20
+PRESS_RETURN_FLAG = 0x01
+BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
+
+
+def crc16(data: bytes) -> int:
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte << 8
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ 0x1021) & 0xFFFF
+            else:
+                crc = (crc << 1) & 0xFFFF
+    return crc ^ 0xFFFF
+
+
+def base32_decode(encoded: str):
+    if not encoded:
+        return None
+    out = bytearray()
+    buf = 0
+    bits = 0
+    for ch in encoded.lower():
+        if "a" <= ch <= "z":
+            val = ord(ch) - ord("a")
+        elif "2" <= ch <= "7":
+            val = ord(ch) - ord("2") + 26
+        else:
+            return None
+        buf = (buf << 5) | val
+        bits += 5
+        if bits >= 8:
+            bits -= 8
+            out.append((buf >> bits) & 0xFF)
+    if bits >= 5:
+        return None
+    if bits > 0 and (buf & ((1 << bits) - 1)) != 0:
+        return None
+    return bytes(out)
+
+
+def decode_payload(encoded: str):
+    packet = base32_decode(encoded)
+    if packet is None or len(packet) < 3:
+        return None
+    header = packet[0]
+    version_bits = header & VERSION_MASK
+    if version_bits not in (VERSION, COMMAND_VERSION):
+        return None
+    body = packet[:-2]
+    expected_crc = (packet[-2] << 8) | packet[-1]
+    if crc16(body) != expected_crc:
+        return None
+    try:
+        text = body[1:].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if version_bits == COMMAND_VERSION:
+        return ("command", text, False)
+    return ("text", text, bool(header & PRESS_RETURN_FLAG))
+
+
+# MARK: - Linux input / uinput constants
+
+EV_SYN = 0x00
+EV_KEY = 0x01
+SYN_REPORT = 0x00
+
+KEY_ESC = 1
+KEY_2 = 3
+KEY_3 = 4
+KEY_4 = 5
+KEY_5 = 6
+KEY_6 = 7
+KEY_7 = 8
+KEY_Q = 16
+KEY_W = 17
+KEY_E = 18
+KEY_R = 19
+KEY_T = 20
+KEY_Y = 21
+KEY_U = 22
+KEY_I = 23
+KEY_O = 24
+KEY_P = 25
+KEY_LEFTBRACE = 26
+KEY_RIGHTBRACE = 27
+KEY_ENTER = 28
+KEY_LEFTCTRL = 29
+KEY_A = 30
+KEY_S = 31
+KEY_D = 32
+KEY_F = 33
+KEY_G = 34
+KEY_H = 35
+KEY_J = 36
+KEY_K = 37
+KEY_L = 38
+KEY_LEFTSHIFT = 42
+KEY_Z = 44
+KEY_X = 45
+KEY_C = 46
+KEY_V = 47
+KEY_B = 48
+KEY_N = 49
+KEY_M = 50
+KEY_RIGHTSHIFT = 54
+KEY_LEFTALT = 56
+KEY_RIGHTCTRL = 97
+KEY_RIGHTALT = 100
+KEY_LEFTMETA = 125
+KEY_RIGHTMETA = 126
+
+BASE32_KEYMAP = {
+    KEY_A: "a", KEY_B: "b", KEY_C: "c", KEY_D: "d", KEY_E: "e",
+    KEY_F: "f", KEY_G: "g", KEY_H: "h", KEY_I: "i", KEY_J: "j",
+    KEY_K: "k", KEY_L: "l", KEY_M: "m", KEY_N: "n", KEY_O: "o",
+    KEY_P: "p", KEY_Q: "q", KEY_R: "r", KEY_S: "s", KEY_T: "t",
+    KEY_U: "u", KEY_V: "v", KEY_W: "w", KEY_X: "x", KEY_Y: "y",
+    KEY_Z: "z",
+    KEY_2: "2", KEY_3: "3", KEY_4: "4", KEY_5: "5", KEY_6: "6", KEY_7: "7",
+}
+
+CTRL_KEYS = {KEY_LEFTCTRL, KEY_RIGHTCTRL}
+SHIFT_KEYS = {KEY_LEFTSHIFT, KEY_RIGHTSHIFT}
+ALT_KEYS = {KEY_LEFTALT, KEY_RIGHTALT}
+META_KEYS = {KEY_LEFTMETA, KEY_RIGHTMETA}
+MODIFIER_KEYS = CTRL_KEYS | SHIFT_KEYS | ALT_KEYS | META_KEYS
+
+# ioctl helpers (Linux asm-generic/ioctl.h)
+_IOC_NONE = 0
+_IOC_WRITE = 1
+_IOC_READ = 2
+
+
+def _ioc(direction, typ, nr, size):
+    return (direction << 30) | (size << 16) | (ord(typ) << 8) | nr
+
+
+def _io(typ, nr):
+    return _ioc(_IOC_NONE, typ, nr, 0)
+
+
+def _iow(typ, nr, size):
+    return _ioc(_IOC_WRITE, typ, nr, size)
+
+
+def _ior(typ, nr, size):
+    return _ioc(_IOC_READ, typ, nr, size)
+
+
+EVIOCGNAME_256 = _ior("E", 0x06, 256)
+EVIOCGBIT_EV = _ior("E", 0x20, 8)
+EVIOCGBIT_KEY = _ior("E", 0x20 + EV_KEY, 96)
+EVIOCGRAB = _iow("E", 0x90, 4)
+
+UI_SET_EVBIT = _iow("U", 100, 4)
+UI_SET_KEYBIT = _iow("U", 101, 4)
+UI_DEV_CREATE = _io("U", 1)
+UI_DEV_DESTROY = _io("U", 2)
+
+BUS_USB = 0x03
+VIRTUAL_DEVICE_NAME = "KVMobile Helper Virtual Keyboard"
+INPUT_EVENT_FMT = "llHHi"
+INPUT_EVENT_SIZE = struct.calcsize(INPUT_EVENT_FMT)
+
+
+def log(message: str):
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    sys.stderr.write(f"[{ts}] KVMobileHelper: {message}\n")
+    sys.stderr.flush()
+
+
+class UInputKeyboard:
+    """Minimal virtual keyboard over /dev/uinput using legacy uinput_user_dev."""
+
+    def __init__(self):
+        self.fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_SYN)
+        fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
+        for code in range(1, 249):
+            fcntl.ioctl(self.fd, UI_SET_KEYBIT, code)
+
+        # struct uinput_user_dev: char name[80], input_id (4 x uint16), uint32 ff_effects_max,
+        # int32 absmax[64], absmin[64], absfuzz[64], absflat[64]
+        name_bytes = VIRTUAL_DEVICE_NAME.encode("utf-8")[:79].ljust(80, b"\x00")
+        header = struct.pack("80sHHHHI", name_bytes, BUS_USB, 0x1209, 0x4B56, 1, 0)
+        abs_arrays = b"\x00" * (4 * 64 * 4)
+        os.write(self.fd, header + abs_arrays)
+        fcntl.ioctl(self.fd, UI_DEV_CREATE)
+        time.sleep(0.05)
+
+    def emit(self, ev_type: int, code: int, value: int):
+        now = time.time()
+        sec = int(now)
+        usec = int((now - sec) * 1_000_000)
+        os.write(self.fd, struct.pack(INPUT_EVENT_FMT, sec, usec, ev_type, code, value))
+
+    def syn(self):
+        self.emit(EV_SYN, SYN_REPORT, 0)
+
+    def tap_key(self, code: int, modifiers=()):
+        for mod in modifiers:
+            self.emit(EV_KEY, mod, 1)
+            self.syn()
+        self.emit(EV_KEY, code, 1)
+        self.syn()
+        time.sleep(0.015)
+        self.emit(EV_KEY, code, 0)
+        self.syn()
+        for mod in reversed(modifiers):
+            self.emit(EV_KEY, mod, 0)
+            self.syn()
+
+    def close(self):
+        try:
+            fcntl.ioctl(self.fd, UI_DEV_DESTROY)
+        except OSError:
+            pass
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+# MARK: - Clipboard & Paste Delivery (Wayland + X11)
+
+class ClipboardPaster:
+    def __init__(self, virtual_kbd: UInputKeyboard, verbose: bool = False):
+        self.kbd = virtual_kbd
+        self.verbose = verbose
+
+    def _is_wayland(self) -> bool:
+        return bool(os.environ.get("WAYLAND_DISPLAY")) and shutil.which("wl-copy") is not None
+
+    def _read_clipboard(self):
+        try:
+            if self._is_wayland() and shutil.which("wl-paste"):
+                res = subprocess.run(["wl-paste", "--no-newline"], capture_output=True, timeout=1)
+                return res.stdout if res.returncode == 0 else None
+            if shutil.which("xclip"):
+                res = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=1)
+                return res.stdout if res.returncode == 0 else None
+            if shutil.which("xsel"):
+                res = subprocess.run(["xsel", "--clipboard", "--output"], capture_output=True, timeout=1)
+                return res.stdout if res.returncode == 0 else None
+        except Exception:
+            return None
+        return None
+
+    def _write_clipboard(self, data: bytes) -> bool:
+        try:
+            if self._is_wayland():
+                proc = subprocess.Popen(["wl-copy"], stdin=subprocess.PIPE)
+                proc.communicate(data, timeout=1)
+                return proc.returncode == 0
+            if shutil.which("xclip"):
+                proc = subprocess.Popen(["xclip", "-selection", "clipboard", "-i"], stdin=subprocess.PIPE)
+                proc.communicate(data, timeout=1)
+                return proc.returncode == 0
+            if shutil.which("xsel"):
+                proc = subprocess.Popen(["xsel", "--clipboard", "--input"], stdin=subprocess.PIPE)
+                proc.communicate(data, timeout=1)
+                return proc.returncode == 0
+        except Exception as exc:
+            if self.verbose:
+                log(f"Clipboard write failed: {exc}")
+        return False
+
+    def paste(self, text: str, presses_return: bool):
+        previous = self._read_clipboard()
+        payload = text.encode("utf-8")
+        if not self._write_clipboard(payload):
+            log("No clipboard utility found (install wl-clipboard on Wayland or xclip/xsel on X11).")
+            return
+
+        # Release any stuck modifiers before injecting Ctrl+V
+        for mod in (KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_LEFTALT, KEY_LEFTMETA,
+                    KEY_RIGHTCTRL, KEY_RIGHTSHIFT, KEY_RIGHTALT, KEY_RIGHTMETA):
+            self.kbd.emit(EV_KEY, mod, 0)
+        self.kbd.syn()
+        time.sleep(0.025)
+
+        self.kbd.tap_key(KEY_V, modifiers=(KEY_LEFTCTRL,))
+        if presses_return:
+            time.sleep(0.03)
+            self.kbd.tap_key(KEY_ENTER)
+
+        if previous is not None:
+            time.sleep(0.18)
+            current = self._read_clipboard()
+            if current == payload:
+                self._write_clipboard(previous)
+
+
+# MARK: - Audio Switching (PulseAudio / PipeWire via pactl)
+
+class AudioSwitcher:
+    def __init__(self, verbose: bool = False):
+        self.verbose = verbose
+        self.prev_source = None
+        self.prev_sink = None
+        self.pactl = shutil.which("pactl")
+
+    def handle(self, command: str):
+        if not self.pactl:
+            return
+        parts = command.split(":")
+        if len(parts) == 3 and parts[0] == "mic" and parts[1] == "on":
+            self._switch("source", parts[2])
+        elif len(parts) == 2 and parts[0] == "mic" and parts[1] == "off":
+            self._restore("source")
+        elif len(parts) == 3 and parts[0] == "spk" and parts[1] == "on":
+            self._switch("sink", parts[2])
+        elif len(parts) == 2 and parts[0] == "spk" and parts[1] == "off":
+            self._restore("sink")
+        elif command == "audio:reset":
+            self.reset_all()
+
+    def reset_all(self):
+        self._restore("source")
+        self._restore("sink")
+
+    def _run_pactl(self, *args):
+        try:
+            res = subprocess.run([self.pactl, *args], capture_output=True, text=True, timeout=2)
+            return res.stdout.strip() if res.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    def _find_target(self, kind: str, kvm: str):
+        listing = self._run_pactl("list", "short", f"{kind}s")
+        devices = []
+        for line in listing.splitlines():
+            cols = line.split("\t")
+            if len(cols) >= 2:
+                devices.append(cols[1])
+
+        lower = (kvm or "").lower()
+        if lower == "nanokvm":
+            keywords = ["nanokvm", "sipeed", "uac", "kvm"]
+        elif lower == "comet":
+            keywords = ["comet", "glkvm", "gl.inet", "gl-rm", "uac", "kvm"]
+        elif lower:
+            keywords = [lower, "uac", "kvm"]
+        else:
+            keywords = ["uac", "kvm"]
+
+        for kw in keywords:
+            for name in devices:
+                if kw in name.lower():
+                    return name
+        if kind == "sink":
+            for kw in ("hdmi", "display"):
+                for name in devices:
+                    if kw in name.lower():
+                        return name
+        return None
+
+    def _switch(self, kind: str, kvm: str):
+        target = self._find_target(kind, kvm)
+        if not target:
+            return
+        current = self._run_pactl(f"get-default-{kind}")
+        if current == target:
+            return
+        if kind == "source" and not self.prev_source and current:
+            self.prev_source = current
+        if kind == "sink" and not self.prev_sink and current:
+            self.prev_sink = current
+        self._run_pactl(f"set-default-{kind}", target)
+        if self.verbose:
+            log(f"Switched default {kind} -> {target}")
+
+    def _restore(self, kind: str):
+        saved = self.prev_source if kind == "source" else self.prev_sink
+        if not saved:
+            return
+        if kind == "source":
+            self.prev_source = None
+        else:
+            self.prev_sink = None
+        self._run_pactl(f"set-default-{kind}", saved)
+        if self.verbose:
+            log(f"Restored default {kind} -> {saved}")
+
+
+# MARK: - Keyboard Discovery & Tunnel Interception
+
+def is_keyboard_device(fd: int) -> bool:
+    try:
+        name_buf = bytearray(256)
+        fcntl.ioctl(fd, EVIOCGNAME_256, name_buf)
+        name = name_buf.split(b"\x00", 1)[0].decode("utf-8", errors="ignore")
+        if name == VIRTUAL_DEVICE_NAME:
+            return False
+
+        ev_bits = bytearray(8)
+        fcntl.ioctl(fd, EVIOCGBIT_EV, ev_bits)
+        ev_mask = struct.unpack("Q", ev_bits)[0]
+        if not (ev_mask & (1 << EV_KEY)):
+            return False
+
+        key_bits = bytearray(96)
+        fcntl.ioctl(fd, EVIOCGBIT_KEY, key_bits)
+        # Check for KEY_A, KEY_Z, KEY_LEFTBRACE, KEY_LEFTCTRL
+        for code in (KEY_A, KEY_Z, KEY_LEFTBRACE, KEY_LEFTCTRL):
+            if not (key_bits[code // 8] & (1 << (code % 8))):
+                return False
+        return True
+    except OSError:
+        return False
+
+
+class TunnelDaemon:
+    def __init__(self, clipboard_enabled=True, audio_enabled=True, verbose=False):
+        self.clipboard_enabled = clipboard_enabled
+        self.audio_enabled = audio_enabled
+        self.verbose = verbose
+        self.running = True
+        self.fds = {}
+        self.pressed_mods = set()
+        self.receiving = False
+        self.buffer = []
+        self.last_event_ts = 0.0
+        self.swallow_ups = set()
+
+        self.uinput = UInputKeyboard()
+        self.paster = ClipboardPaster(self.uinput, verbose=verbose)
+        self.audio = AudioSwitcher(verbose=verbose)
+
+    def _hyper_down(self) -> bool:
+        return (
+            bool(self.pressed_mods & CTRL_KEYS)
+            and bool(self.pressed_mods & SHIFT_KEYS)
+            and bool(self.pressed_mods & ALT_KEYS)
+            and bool(self.pressed_mods & META_KEYS)
+        )
+
+    def _scan_keyboards(self):
+        for path in sorted(glob.glob("/dev/input/event*")):
+            if path in self.fds.values():
+                continue
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            if not is_keyboard_device(fd):
+                os.close(fd)
+                continue
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 1)
+            except OSError:
+                os.close(fd)
+                continue
+            self.fds[fd] = path
+            if self.verbose:
+                log(f"Attached keyboard: {path}")
+
+    def _reset_tunnel(self):
+        self.receiving = False
+        self.buffer.clear()
+        self.last_event_ts = 0.0
+
+    def _deliver(self, encoded: str):
+        decoded = decode_payload(encoded)
+        if decoded is None:
+            return
+        kind, text, presses_return = decoded
+        if kind == "command":
+            if self.audio_enabled:
+                self.audio.handle(text)
+        elif self.clipboard_enabled:
+            self.paster.paste(text, presses_return)
+
+    def _handle_key(self, code: int, value: int) -> bool:
+        """Returns True if event should be swallowed (not forwarded to uinput)."""
+        now = time.monotonic()
+        if self.receiving and (now - self.last_event_ts) > 10.0:
+            self._reset_tunnel()
+
+        if code in MODIFIER_KEYS:
+            if value == 1:
+                self.pressed_mods.add(code)
+            elif value == 0:
+                self.pressed_mods.discard(code)
+            return False
+
+        if value == 1:  # key down
+            if code == KEY_LEFTBRACE and self._hyper_down():
+                self.receiving = True
+                self.buffer.clear()
+                self.last_event_ts = now
+                self.swallow_ups.add(code)
+                return True
+
+            if self.receiving:
+                if code == KEY_RIGHTBRACE and self._hyper_down():
+                    payload = "".join(self.buffer)
+                    self._reset_tunnel()
+                    self.swallow_ups.add(code)
+                    self._deliver(payload)
+                    return True
+                if code == KEY_ESC and not self.pressed_mods:
+                    self._reset_tunnel()
+                    self.swallow_ups.add(code)
+                    return True
+                if not self.pressed_mods and code in BASE32_KEYMAP:
+                    self.buffer.append(BASE32_KEYMAP[code])
+                    self.last_event_ts = now
+                    self.swallow_ups.add(code)
+                    return True
+        elif value == 0:  # key up
+            if code in self.swallow_ups:
+                self.swallow_ups.discard(code)
+                return True
+        elif value == 2:  # key repeat
+            if code in self.swallow_ups:
+                return True
+
+        return False
+
+    def run(self):
+        self._scan_keyboards()
+        if not self.fds:
+            log("No accessible keyboard devices under /dev/input/event*. Ensure your user is in the 'input' group.")
+        else:
+            log("Listening for KVMobile HID tunnel (Hyper+[ ... Hyper+]).")
+
+        last_scan = time.monotonic()
+        try:
+            while self.running:
+                now = time.monotonic()
+                if now - last_scan > 3.0:
+                    self._scan_keyboards()
+                    last_scan = now
+
+                if not self.fds:
+                    time.sleep(1.0)
+                    continue
+
+                readable, _, _ = select.select(list(self.fds.keys()), [], [], 1.0)
+                for fd in readable:
+                    try:
+                        data = os.read(fd, INPUT_EVENT_SIZE * 32)
+                    except OSError:
+                        path = self.fds.pop(fd, "")
+                        os.close(fd)
+                        if self.verbose:
+                            log(f"Detached keyboard: {path}")
+                        continue
+
+                    offset = 0
+                    while offset + INPUT_EVENT_SIZE <= len(data):
+                        _, _, ev_type, code, value = struct.unpack_from(INPUT_EVENT_FMT, data, offset)
+                        offset += INPUT_EVENT_SIZE
+                        if ev_type == EV_KEY:
+                            if self._handle_key(code, value):
+                                continue
+                        self.uinput.emit(ev_type, code, value)
+        finally:
+            self.shutdown()
+
+    def shutdown(self):
+        self.audio.reset_all()
+        for fd in list(self.fds.keys()):
+            try:
+                fcntl.ioctl(fd, EVIOCGRAB, 0)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.fds.clear()
+        self.uinput.close()
+
+
+# MARK: - Self-Test & CLI
+
+def _encode_packet_for_test(raw: bytes) -> str:
+    c = crc16(raw)
+    packet = raw + bytes([(c >> 8) & 0xFF, c & 0xFF])
+    out = []
+    buf = 0
+    bits = 0
+    for byte in packet:
+        buf = (buf << 8) | byte
+        bits += 8
+        while bits >= 5:
+            bits -= 5
+            out.append(BASE32_ALPHABET[(buf >> bits) & 0x1F])
+    if bits > 0:
+        out.append(BASE32_ALPHABET[(buf << (5 - bits)) & 0x1F])
+    return "".join(out)
+
+
+def run_self_test() -> int:
+    # Matches KVMCore HIDTextTunnel.encode("你好世界 🚀", pressesReturn: true)
+    sample = "chsl3ihfuw66joew46kyyihqt6niaido"
+    cmd_sample = _encode_packet_for_test(bytes([COMMAND_VERSION]) + b"mic:on:nanokvm")
+
+    ok = (
+        decode_payload(sample) == ("text", "你好世界 🚀", True)
+        and decode_payload(cmd_sample) == ("command", "mic:on:nanokvm", False)
+        and decode_payload(sample + "a") is None
+    )
+    if not ok:
+        sys.stderr.write("Self-test failed.\n")
+        return 1
+    print("Self-test passed. Text and commands decoded successfully.")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="KVMobile Helper for Linux")
+    parser.add_argument("--self-test", action="store_true", help="Run protocol decoder self-test and exit")
+    parser.add_argument("--no-clipboard", action="store_true", help="Disable clipboard text input")
+    parser.add_argument("--no-audio", action="store_true", help="Disable automatic audio device switching")
+    parser.add_argument("--verbose", action="store_true", help="Print verbose logs")
+    args = parser.parse_args()
+
+    if args.self_test:
+        return run_self_test()
+
+    daemon = TunnelDaemon(
+        clipboard_enabled=not args.no_clipboard,
+        audio_enabled=not args.no_audio,
+        verbose=args.verbose,
+    )
+
+    def _stop(_sig, _frame):
+        daemon.running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+    daemon.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

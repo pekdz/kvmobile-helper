@@ -1,0 +1,8 @@
+dist/
+.DS_Store
+*.dmg
+*.exe
+*.ico
+*.icns
+*.sha256
+__pycache__/

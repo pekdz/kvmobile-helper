@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KVMobile Helper — Download</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --text: #111827;
+      --muted: #6b7280;
+      --border: rgba(17, 24, 39, 0.1);
+      --accent: #0a84ff;
+      --accent-text: #ffffff;
+      --code-bg: rgba(17, 24, 39, 0.06);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --card: #161b22;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --border: rgba(255, 255, 255, 0.12);
+        --accent: #0a84ff;
+        --code-bg: rgba(255, 255, 255, 0.08);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    main {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .brand img {
+      width: 52px;
+      height: 52px;
+      border-radius: 13px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.6rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .lang-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .grid {
+      display: grid;
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px 22px;
+    }
+    .card.recommended {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 1.15rem;
+    }
+    .badge {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: rgba(10, 132, 255, 0.14);
+      padding: 3px 9px;
+      border-radius: 999px;
+    }
+    .desc {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.92rem;
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+    .cmd-box {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--code-bg);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      overflow-x: auto;
+    }
+    .cmd-box code {
+      flex: 1;
+      white-space: nowrap;
+    }
+    .copy-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 0.78rem;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    footer {
+      margin-top: 32px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">
+        <img src="https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/assets/AppIcon.png" alt="KVMobile Helper">
+        <div>
+          <h1>KVMobile Helper</h1>
+          <p class="subtitle" data-i18n="subtitle"></p>
+        </div>
+      </div>
+      <button class="lang-btn" id="langToggle" type="button">中文</button>
+    </header>
+
+    <div class="grid" id="cards">
+      <section class="card" data-os="mac">
+        <div class="card-head">
+          <h2>macOS</h2>
+          <span class="badge" data-rec="mac" hidden data-i18n="recommended"></span>
+        </div>
+        <p class="desc" data-i18n="macDesc"></p>
+        <div class="actions">
+          <a class="btn" id="macDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest" data-i18n="macBtn"></a>
+        </div>
+      </section>
+
+      <section class="card" data-os="win">
+        <div class="card-head">
+          <h2>Windows</h2>
+          <span class="badge" data-rec="win" hidden data-i18n="recommended"></span>
+        </div>
+        <p class="desc" data-i18n="winDesc"></p>
+        <div class="actions">
+          <a class="btn" id="winDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest" data-i18n="winBtn"></a>
+        </div>
+        <div class="cmd-box">
+          <code id="winCmd">irm https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/windows/install.ps1 | iex</code>
+          <button class="copy-btn" data-copy="winCmd" type="button" data-i18n="copy"></button>
+        </div>
+      </section>
+
+      <section class="card" data-os="linux">
+        <div class="card-head">
+          <h2>Linux</h2>
+          <span class="badge" data-rec="linux" hidden data-i18n="recommended"></span>
+        </div>
+        <p class="desc" data-i18n="linuxDesc"></p>
+        <div class="cmd-box">
+          <code id="linuxCmd">curl -fsSL https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/linux/install.sh | bash</code>
+          <button class="copy-btn" data-copy="linuxCmd" type="button" data-i18n="copy"></button>
+        </div>
+      </section>
+    </div>
+
+    <footer>
+      <span id="versionLabel"></span>
+      <a href="https://github.com/pekdz/kvmobile-helper" data-i18n="sourceLink"></a>
+      &middot;
+      <a href="https://github.com/pekdz/kvmobile-helper/releases/latest" data-i18n="releasesLink"></a>
+    </footer>
+  </main>
+
+  <script>
+    const copy = {
+      en: {
+        subtitle: "Open-source USB HID text input & automatic audio switching helper for KVMobile. No open network ports.",
+        recommended: "Recommended for this device",
+        macDesc: "macOS 14+ Universal app (Apple Silicon & Intel). Drag to Applications, open, and grant Accessibility permission.",
+        macBtn: "Download for macOS (.dmg)",
+        winDesc: "Windows 10/11 standalone tray app, or run the PowerShell one-liner below to compile locally with built-in .NET (avoids SmartScreen).",
+        winBtn: "Download for Windows (.exe)",
+        linuxDesc: "Wayland & X11 support via evdev/uinput and PipeWire/PulseAudio. Zero pip dependencies.",
+        copy: "Copy",
+        copied: "Copied",
+        sourceLink: "Source Code (MIT)",
+        releasesLink: "All Releases",
+        toggle: "中文"
+      },
+      zh: {
+        subtitle: "KVMobile 开源主机助手：纯 USB HID 输入中文与 Emoji、自动切换 KVM 音频设备，不开放任何网络端口。",
+        recommended: "适合当前系统",
+        macDesc: "支持 macOS 14+（Apple Silicon 与 Intel 通用）。拖入「应用程序」打开，并在「辅助功能」中勾选授权即可。",
+        macBtn: "下载 macOS 版 (.dmg)",
+        winDesc: "支持 Windows 10/11。可直接下载 .exe 双击运行，或在 PowerShell 运行下方命令本机编译安装（可避开 SmartScreen 拦截）。",
+        winBtn: "下载 Windows 版 (.exe)",
+        linuxDesc: "基于内核 evdev/uinput，同时支持 Wayland 与 X11，零 Python 第三方依赖。",
+        copy: "复制",
+        copied: "已复制",
+        sourceLink: "查看开源代码 (MIT)",
+        releasesLink: "所有版本",
+        toggle: "English"
+      }
+    };
+
+    let lang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+    function renderLang() {
+      const dict = copy[lang];
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const key = el.getAttribute("data-i18n");
+        if (dict[key]) el.textContent = dict[key];
+      });
+      document.getElementById("langToggle").textContent = dict.toggle;
+    }
+    document.getElementById("langToggle").addEventListener("click", () => {
+      lang = lang === "zh" ? "en" : "zh";
+      renderLang();
+    });
+
+    // Detect visitor OS and move matching card first
+    const ua = navigator.userAgent.toLowerCase();
+    const detected = ua.includes("mac") ? "mac" : ua.includes("win") ? "win" : ua.includes("linux") ? "linux" : null;
+    if (detected) {
+      const grid = document.getElementById("cards");
+      const card = grid.querySelector(`[data-os="${detected}"]`);
+      if (card) {
+        card.classList.add("recommended");
+        const badge = card.querySelector(`[data-rec="${detected}"]`);
+        if (badge) badge.hidden = false;
+        grid.prepend(card);
+      }
+    }
+
+    document.querySelectorAll("[data-copy]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const text = document.getElementById(btn.getAttribute("data-copy")).textContent;
+        await navigator.clipboard.writeText(text);
+        btn.textContent = copy[lang].copied;
+        setTimeout(() => { btn.textContent = copy[lang].copy; }, 1500);
+      });
+    });
+
+    renderLang();
+
+    fetch("https://api.github.com/repos/pekdz/kvmobile-helper/releases/latest")
+      .then(r => r.ok ? r.json() : null)
+      .then(rel => {
+        if (!rel || !Array.isArray(rel.assets)) return;
+        const mac = rel.assets.find(a => a.name.endsWith(".dmg"));
+        const win = rel.assets.find(a => a.name.endsWith(".exe"));
+        if (mac) document.getElementById("macDownload").href = mac.browser_download_url;
+        if (win) document.getElementById("winDownload").href = win.browser_download_url;
+        if (rel.tag_name) {
+          document.getElementById("versionLabel").textContent = `Latest ${rel.tag_name} · `;
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
