@@ -706,7 +706,7 @@ namespace KVMobileHelper
                 {
                     if (key == null) return defaultValue;
                     object value = key.GetValue(name);
-                    if (value is int intValue) return intValue != 0;
+                    if (value is int) return ((int)value) != 0;
                     return defaultValue;
                 }
             }
