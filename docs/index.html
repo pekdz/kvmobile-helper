@@ -2,265 +2,738 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f6f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#090b0f" media="(prefers-color-scheme: dark)">
   <title>KVMobile Helper — Download</title>
+  <link rel="icon" href="https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/assets/AppIcon.png">
   <style>
     :root {
+      --bg-light: #f5f6f8;
+      --bg-dark: #090b0f;
+      --surface-light: #ffffff;
+      --surface-dark: #12161d;
+      --surface-alt-light: #eef0f4;
+      --surface-alt-dark: #1a202a;
+      --text-light: #0f172a;
+      --text-dark: #f3f5f8;
+      --muted-light: #525d70;
+      --muted-dark: #94a0b4;
+      --border-light: rgba(15, 23, 42, 0.1);
+      --border-dark: rgba(255, 255, 255, 0.1);
+      --accent-light: #2ca012;
+      --accent-dark: #74e835;
+      --accent-ink-light: #ffffff;
+      --accent-ink-dark: #081205;
+      --accent-soft-light: rgba(44, 160, 18, 0.11);
+      --accent-soft-dark: rgba(116, 232, 53, 0.14);
+      --glow-light: rgba(102, 217, 42, 0.14);
+      --glow-dark: rgba(116, 232, 53, 0.12);
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --border: var(--border-light);
+      --accent: var(--accent-light);
+      --accent-ink: var(--accent-ink-light);
+      --accent-soft: var(--accent-soft-light);
+      --glow: var(--glow-light);
+
+      --target: 36px;
+      --radius-lg: 22px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
       color-scheme: light dark;
-      --bg: #f6f7f9;
-      --card: #ffffff;
-      --text: #111827;
-      --muted: #6b7280;
-      --border: rgba(17, 24, 39, 0.1);
-      --accent: #0a84ff;
-      --accent-text: #ffffff;
-      --code-bg: rgba(17, 24, 39, 0.06);
     }
+
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #0d1117;
-        --card: #161b22;
-        --text: #f3f4f6;
-        --muted: #9ca3af;
-        --border: rgba(255, 255, 255, 0.12);
-        --accent: #0a84ff;
-        --code-bg: rgba(255, 255, 255, 0.08);
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --border: var(--border-dark);
+        --accent: var(--accent-dark);
+        --accent-ink: var(--accent-ink-dark);
+        --accent-soft: var(--accent-soft-dark);
+        --glow: var(--glow-dark);
       }
     }
-    * { box-sizing: border-box; }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-ink: light-dark(var(--accent-ink-light), var(--accent-ink-dark));
+        --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+        --glow: light-dark(var(--glow-light), var(--glow-dark));
+      }
+    }
+
+    @media (pointer: coarse) {
+      :root { --target: 44px; }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      -webkit-text-size-adjust: 100%;
+      scroll-padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+    }
+
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      background: var(--bg);
+      min-block-size: 100dvh;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background:
+        radial-gradient(640px 320px at 50% -80px, var(--glow), transparent 72%),
+        var(--bg);
       color: var(--text);
       line-height: 1.55;
+      overflow-wrap: break-word;
     }
-    main {
-      max-width: 780px;
-      margin: 0 auto;
-      padding: 40px 20px 64px;
+
+    img, svg {
+      max-inline-size: 100%;
+      display: block;
     }
-    header {
+
+    .shell {
+      max-inline-size: 740px;
+      margin-inline: auto;
+      padding-block-start: max(18px, env(safe-area-inset-top, 0px));
+      padding-block-end: max(48px, calc(28px + env(safe-area-inset-bottom, 0px)));
+      padding-inline-start: max(18px, env(safe-area-inset-left, 0px));
+      padding-inline-end: max(18px, env(safe-area-inset-right, 0px));
+    }
+
+    /* Top bar */
+    .topbar {
       display: flex;
-      justify-content: space-between;
       align-items: center;
+      justify-content: space-between;
       gap: 12px;
-      margin-bottom: 28px;
+      margin-block-end: clamp(24px, 5vw, 44px);
     }
+
     .brand {
       display: flex;
       align-items: center;
-      gap: 14px;
-    }
-    .brand img {
-      width: 52px;
-      height: 52px;
-      border-radius: 13px;
-    }
-    h1 {
-      margin: 0;
-      font-size: 1.6rem;
-      letter-spacing: -0.02em;
-    }
-    .subtitle {
-      margin: 4px 0 0;
-      color: var(--muted);
-      font-size: 0.95rem;
-    }
-    .lang-btn {
-      border: 1px solid var(--border);
-      background: var(--card);
-      color: var(--text);
-      padding: 6px 12px;
-      border-radius: 999px;
-      cursor: pointer;
-      font-size: 0.85rem;
-    }
-    .grid {
-      display: grid;
-      gap: 16px;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 20px 22px;
-    }
-    .card.recommended {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 1px var(--accent);
-    }
-    .card-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 8px;
-    }
-    .card h2 {
-      margin: 0;
-      font-size: 1.15rem;
-    }
-    .badge {
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--accent);
-      background: rgba(10, 132, 255, 0.14);
-      padding: 3px 9px;
-      border-radius: 999px;
-    }
-    .desc {
-      margin: 0 0 14px;
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-    .actions {
-      display: flex;
-      flex-wrap: wrap;
       gap: 10px;
-      align-items: center;
-    }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 10px 16px;
-      border-radius: 10px;
+      min-inline-size: 0;
       text-decoration: none;
-      font-weight: 600;
-      font-size: 0.92rem;
-      background: var(--accent);
-      color: var(--accent-text);
+      color: inherit;
     }
-    .cmd-box {
-      margin-top: 12px;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      background: var(--code-bg);
-      border-radius: 10px;
-      padding: 9px 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.82rem;
-      overflow-x: auto;
+
+    .brand-icon {
+      inline-size: 34px;
+      block-size: 34px;
+      aspect-ratio: 1;
+      border-radius: 9px;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
     }
-    .cmd-box code {
-      flex: 1;
+
+    .brand-name {
+      font-weight: 700;
+      font-size: 1rem;
+      letter-spacing: -0.015em;
       white-space: nowrap;
     }
-    .copy-btn {
-      border: 1px solid var(--border);
-      background: var(--card);
-      color: var(--text);
-      border-radius: 7px;
-      padding: 4px 10px;
-      font-size: 0.78rem;
-      cursor: pointer;
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
       flex-shrink: 0;
     }
-    footer {
-      margin-top: 32px;
-      text-align: center;
-      color: var(--muted);
-      font-size: 0.85rem;
-    }
-    footer a {
+
+    .version-pill {
+      font-size: 0.78rem;
+      font-weight: 600;
       color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .lang-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-block-size: var(--target);
+      padding: 0 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.85rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .lang-btn:hover {
+      background: var(--surface-alt);
+    }
+
+    /* Hero */
+    .hero {
+      text-align: center;
+      margin-block-end: clamp(22px, 4vw, 32px);
+    }
+
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(1.65rem, 1.15rem + 2.4vw, 2.5rem);
+      font-weight: 750;
+      letter-spacing: -0.03em;
+      line-height: 1.16;
+      text-wrap: balance;
+    }
+
+    .hero p {
+      margin: 12px auto 0;
+      max-inline-size: 56ch;
+      color: var(--muted);
+      font-size: clamp(0.94rem, 0.88rem + 0.35vw, 1.04rem);
+      text-wrap: pretty;
+    }
+
+    .trust-row {
+      margin-block-start: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+    }
+
+    .trust-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.8rem;
+      font-weight: 550;
+      color: var(--muted);
+    }
+
+    .trust-dot {
+      inline-size: 6px;
+      block-size: 6px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    /* Mobile helper notice */
+    .mobile-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 12px 14px;
+      margin-block-end: 18px;
+      border-radius: var(--radius-md);
+      background: var(--accent-soft);
+      border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+      font-size: 0.88rem;
+    }
+
+    .mobile-banner[hidden] {
+      display: none;
+    }
+
+    .mobile-banner p {
+      margin: 0;
+      flex: 1 1 180px;
+      min-inline-size: 0;
+      text-wrap: pretty;
+    }
+
+    .mobile-banner button {
+      min-block-size: var(--target);
+      padding: 0 14px;
+      border-radius: var(--radius-sm);
+      border: 0;
+      background: var(--accent);
+      color: var(--accent-ink);
+      font-size: 0.84rem;
+      font-weight: 650;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    /* OS Segmented Tabs */
+    .os-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      padding: 5px;
+      border-radius: 16px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      margin-block-end: 16px;
+    }
+
+    .os-tab {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      min-block-size: var(--target);
+      padding: 8px 10px;
+      border: 0;
+      border-radius: 11px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 0.92rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .os-tab svg {
+      inline-size: 16px;
+      block-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .os-tab[aria-selected="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Panel Card */
+    .panel-wrap {
+      container: card / inline-size;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: clamp(18px, 4vw, 28px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
+    }
+
+    .panel[hidden] {
+      display: none;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding-block-end: 20px;
+      border-block-end: 1px solid var(--border);
+    }
+
+    @container card (inline-size > 34rem) {
+      .panel-head {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+      }
+    }
+
+    .panel-meta {
+      min-inline-size: 0;
+    }
+
+    .panel-title-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .panel-head h2 {
+      margin: 0;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+    }
+
+    .rec-badge {
+      font-size: 0.74rem;
+      font-weight: 650;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .panel-sub {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.9rem;
+      text-wrap: pretty;
+    }
+
+    .primary-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-block-size: 46px;
+      padding: 0 20px;
+      border-radius: 12px;
+      background: var(--accent);
+      color: var(--accent-ink);
       text-decoration: none;
+      font-weight: 650;
+      font-size: 0.94rem;
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: opacity 140ms ease, transform 120ms ease;
+    }
+
+    .primary-btn:hover {
+      opacity: 0.92;
+    }
+
+    .primary-btn:active {
+      transform: scale(0.985);
+    }
+
+    .primary-btn svg {
+      inline-size: 17px;
+      block-size: 17px;
+      flex-shrink: 0;
+    }
+
+    /* CLI block (always dark surface, strictly contained inside card) */
+    .cli-section {
+      margin-block-start: 18px;
+    }
+
+    .cli-label {
+      margin: 0 0 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      color: var(--muted);
+    }
+
+    .cli-box {
+      color-scheme: dark;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: #0f131a;
+      color: #e6edf3;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px;
+      padding: 8px 8px 8px 14px;
+      min-inline-size: 0;
+    }
+
+    .cli-scroll {
+      flex: 1 1 auto;
+      min-inline-size: 0;
+      overflow-x: auto;
+      padding-block: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      line-height: 1.4;
+      white-space: nowrap;
+      scrollbar-width: thin;
+    }
+
+    .copy-btn {
+      flex-shrink: 0;
+      min-block-size: var(--target);
+      padding: 0 13px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.08);
+      color: #f3f5f8;
+      font-size: 0.8rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover {
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    /* Quick setup steps */
+    .steps {
+      margin: 20px 0 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 10px;
+    }
+
+    .steps li {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 0.9rem;
+      color: var(--muted);
+      text-wrap: pretty;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      inline-size: 22px;
+      block-size: 22px;
+      border-radius: 50%;
+      background: var(--surface-alt);
+      color: var(--text);
+      font-size: 0.76rem;
+      font-weight: 700;
+      flex-shrink: 0;
+      margin-block-start: 2px;
+    }
+
+    /* Footer */
+    footer {
+      margin-block-start: 26px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px 16px;
+      color: var(--muted);
+      font-size: 0.84rem;
+    }
+
+    footer a {
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 550;
+      min-block-size: var(--target);
+      display: inline-flex;
+      align-items: center;
+    }
+
+    footer a:hover {
+      color: var(--accent);
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
     }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <div class="brand">
-        <img src="https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/assets/AppIcon.png" alt="KVMobile Helper">
-        <div>
-          <h1>KVMobile Helper</h1>
-          <p class="subtitle" data-i18n="subtitle"></p>
-        </div>
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="https://github.com/pekdz/kvmobile-helper">
+        <img class="brand-icon" src="https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/assets/AppIcon.png" alt="KVMobile Helper" width="34" height="34">
+        <span class="brand-name">KVMobile Helper</span>
+      </a>
+      <div class="topbar-right">
+        <span class="version-pill" id="versionPill" hidden></span>
+        <button class="lang-btn" id="langToggle" type="button">中文</button>
       </div>
-      <button class="lang-btn" id="langToggle" type="button">中文</button>
     </header>
 
-    <div class="grid" id="cards">
-      <section class="card" data-os="mac">
-        <div class="card-head">
-          <h2>macOS</h2>
-          <span class="badge" data-rec="mac" hidden data-i18n="recommended"></span>
-        </div>
-        <p class="desc" data-i18n="macDesc"></p>
-        <div class="actions">
-          <a class="btn" id="macDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest" data-i18n="macBtn"></a>
-        </div>
-      </section>
-
-      <section class="card" data-os="win">
-        <div class="card-head">
-          <h2>Windows</h2>
-          <span class="badge" data-rec="win" hidden data-i18n="recommended"></span>
-        </div>
-        <p class="desc" data-i18n="winDesc"></p>
-        <div class="actions">
-          <a class="btn" id="winDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest" data-i18n="winBtn"></a>
-        </div>
-        <div class="cmd-box">
-          <code id="winCmd">irm https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/windows/install.ps1 | iex</code>
-          <button class="copy-btn" data-copy="winCmd" type="button" data-i18n="copy"></button>
+    <main>
+      <section class="hero">
+        <h1 data-i18n="heroTitle"></h1>
+        <p data-i18n="heroSub"></p>
+        <div class="trust-row">
+          <span class="trust-chip"><span class="trust-dot" aria-hidden="true"></span><span data-i18n="trustHid"></span></span>
+          <span class="trust-chip"><span class="trust-dot" aria-hidden="true"></span><span data-i18n="trustPorts"></span></span>
+          <span class="trust-chip"><span class="trust-dot" aria-hidden="true"></span><span data-i18n="trustOss"></span></span>
         </div>
       </section>
 
-      <section class="card" data-os="linux">
-        <div class="card-head">
-          <h2>Linux</h2>
-          <span class="badge" data-rec="linux" hidden data-i18n="recommended"></span>
-        </div>
-        <p class="desc" data-i18n="linuxDesc"></p>
-        <div class="cmd-box">
-          <code id="linuxCmd">curl -fsSL https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/linux/install.sh | bash</code>
-          <button class="copy-btn" data-copy="linuxCmd" type="button" data-i18n="copy"></button>
-        </div>
-      </section>
-    </div>
+      <div class="mobile-banner" id="mobileBanner" hidden>
+        <p data-i18n="mobileHint"></p>
+        <button type="button" id="copyPageBtn" data-i18n="copyPage"></button>
+      </div>
+
+      <div class="os-tabs" role="tablist" aria-label="Operating System">
+        <button class="os-tab" role="tab" id="tab-mac" aria-controls="panel-mac" aria-selected="true" data-os="mac" type="button">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.09-.52 2.72-1.3"/></svg>
+          <span>macOS</span>
+        </button>
+        <button class="os-tab" role="tab" id="tab-win" aria-controls="panel-win" aria-selected="false" data-os="win" type="button">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.55 10.95 4.4v7.15H3V5.55Zm8.95-1.29L21 3v8.55h-9.05V4.26ZM3 12.45h7.95v7.15L3 18.45v-6Zm8.95 0H21V21l-9.05-1.26v-7.29Z"/></svg>
+          <span>Windows</span>
+        </button>
+        <button class="os-tab" role="tab" id="tab-linux" aria-controls="panel-linux" aria-selected="false" data-os="linux" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m8 10 3 2-3 2m5 0h3"/></svg>
+          <span>Linux</span>
+        </button>
+      </div>
+
+      <div class="panel-wrap">
+        <!-- macOS -->
+        <section class="panel" id="panel-mac" role="tabpanel" aria-labelledby="tab-mac">
+          <div class="panel-head">
+            <div class="panel-meta">
+              <div class="panel-title-row">
+                <h2>macOS</h2>
+                <span class="rec-badge" data-rec="mac" hidden data-i18n="recommended"></span>
+              </div>
+              <p class="panel-sub" data-i18n="macSub"></p>
+            </div>
+            <a class="primary-btn" id="macDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+              <span data-i18n="macBtn"></span>
+            </a>
+          </div>
+          <ol class="steps">
+            <li><span class="step-num">1</span><span data-i18n="macStep1"></span></li>
+            <li><span class="step-num">2</span><span data-i18n="macStep2"></span></li>
+            <li><span class="step-num">3</span><span data-i18n="macStep3"></span></li>
+          </ol>
+        </section>
+
+        <!-- Windows -->
+        <section class="panel" id="panel-win" role="tabpanel" aria-labelledby="tab-win" hidden>
+          <div class="panel-head">
+            <div class="panel-meta">
+              <div class="panel-title-row">
+                <h2>Windows</h2>
+                <span class="rec-badge" data-rec="win" hidden data-i18n="recommended"></span>
+              </div>
+              <p class="panel-sub" data-i18n="winSub"></p>
+            </div>
+            <a class="primary-btn" id="winDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+              <span data-i18n="winBtn"></span>
+            </a>
+          </div>
+          <div class="cli-section">
+            <p class="cli-label" data-i18n="winCliLabel"></p>
+            <div class="cli-box">
+              <div class="cli-scroll" id="winCmd" role="region" tabindex="0" aria-label="Windows PowerShell install command">irm https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/windows/install.ps1 | iex</div>
+              <button class="copy-btn" data-copy="winCmd" type="button" data-i18n="copy"></button>
+            </div>
+          </div>
+          <ol class="steps">
+            <li><span class="step-num">1</span><span data-i18n="winStep1"></span></li>
+            <li><span class="step-num">2</span><span data-i18n="winStep2"></span></li>
+          </ol>
+        </section>
+
+        <!-- Linux -->
+        <section class="panel" id="panel-linux" role="tabpanel" aria-labelledby="tab-linux" hidden>
+          <div class="panel-head">
+            <div class="panel-meta">
+              <div class="panel-title-row">
+                <h2>Linux</h2>
+                <span class="rec-badge" data-rec="linux" hidden data-i18n="recommended"></span>
+              </div>
+              <p class="panel-sub" data-i18n="linuxSub"></p>
+            </div>
+            <a class="primary-btn" id="linuxDownload" href="https://github.com/pekdz/kvmobile-helper/releases/latest">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+              <span data-i18n="linuxBtn"></span>
+            </a>
+          </div>
+          <div class="cli-section">
+            <p class="cli-label" data-i18n="linuxCliLabel"></p>
+            <div class="cli-box">
+              <div class="cli-scroll" id="linuxCmd" role="region" tabindex="0" aria-label="Linux install command">curl -fsSL https://raw.githubusercontent.com/pekdz/kvmobile-helper/main/linux/install.sh | bash</div>
+              <button class="copy-btn" data-copy="linuxCmd" type="button" data-i18n="copy"></button>
+            </div>
+          </div>
+          <ol class="steps">
+            <li><span class="step-num">1</span><span data-i18n="linuxStep1"></span></li>
+            <li><span class="step-num">2</span><span data-i18n="linuxStep2"></span></li>
+          </ol>
+        </section>
+      </div>
+    </main>
 
     <footer>
-      <span id="versionLabel"></span>
       <a href="https://github.com/pekdz/kvmobile-helper" data-i18n="sourceLink"></a>
-      &middot;
       <a href="https://github.com/pekdz/kvmobile-helper/releases/latest" data-i18n="releasesLink"></a>
     </footer>
-  </main>
+  </div>
 
   <script>
     const copy = {
       en: {
-        subtitle: "Open-source USB HID text input & automatic audio switching helper for KVMobile. No open network ports.",
-        recommended: "Recommended for this device",
-        macDesc: "macOS 14+ Universal app (Apple Silicon & Intel). Drag to Applications, open, and grant Accessibility permission.",
-        macBtn: "Download for macOS (.dmg)",
-        winDesc: "Windows 10/11 standalone tray app, or run the PowerShell one-liner below to compile locally with built-in .NET (avoids SmartScreen).",
-        winBtn: "Download for Windows (.exe)",
-        linuxDesc: "Wayland & X11 support via evdev/uinput and PipeWire/PulseAudio. Zero pip dependencies.",
+        heroTitle: "Host Helper for KVMobile",
+        heroSub: "Type Chinese, Unicode, and Emoji without switching host input sources, and auto-route KVM audio — purely over USB HID.",
+        trustHid: "USB HID Only",
+        trustPorts: "No Open Ports",
+        trustOss: "Open Source (MIT)",
+        mobileHint: "Viewing on your phone? Open this page on your target computer to install.",
+        copyPage: "Copy Link",
+        recommended: "This Device",
+        macSub: "macOS 14+ · Apple Silicon & Intel · Signed & Notarized",
+        macBtn: "Download .dmg",
+        macStep1: "Open the downloaded .dmg and drag KVMobile Helper into Applications.",
+        macStep2: "Launch the app and enable it in System Settings → Privacy & Security → Accessibility.",
+        macStep3: "Click the menu bar icon anytime to toggle Launch at Login, clipboard input, or audio switching.",
+        winSub: "Windows 10 / 11 · Standalone tray app · Zero dependencies",
+        winBtn: "Download .exe",
+        winCliLabel: "Or install via PowerShell (compiles locally with built-in .NET, avoids SmartScreen):",
+        winStep1: "Double-click KVMobileHelper.exe (or run the PowerShell one-liner above).",
+        winStep2: "Right-click the system tray icon to enable Launch at Login, pause, or quit.",
+        linuxSub: "Wayland & X11 · Kernel evdev/uinput · Zero pip packages",
+        linuxBtn: "Download .tar.gz",
+        linuxCliLabel: "One-line install (sets up systemd --user service):",
+        linuxStep1: "Install wl-clipboard (Wayland) or xclip/xsel (X11) for clipboard delivery.",
+        linuxStep2: "Follow the printed udev / input group command once so the helper can read keyboard events.",
         copy: "Copy",
         copied: "Copied",
-        sourceLink: "Source Code (MIT)",
-        releasesLink: "All Releases",
+        sourceLink: "GitHub Source",
+        releasesLink: "All Releases & SHA-256",
         toggle: "中文"
       },
       zh: {
-        subtitle: "KVMobile 开源主机助手：纯 USB HID 输入中文与 Emoji、自动切换 KVM 音频设备，不开放任何网络端口。",
-        recommended: "适合当前系统",
-        macDesc: "支持 macOS 14+（Apple Silicon 与 Intel 通用）。拖入「应用程序」打开，并在「辅助功能」中勾选授权即可。",
-        macBtn: "下载 macOS 版 (.dmg)",
-        winDesc: "支持 Windows 10/11。可直接下载 .exe 双击运行，或在 PowerShell 运行下方命令本机编译安装（可避开 SmartScreen 拦截）。",
-        winBtn: "下载 Windows 版 (.exe)",
-        linuxDesc: "基于内核 evdev/uinput，同时支持 Wayland 与 X11，零 Python 第三方依赖。",
+        heroTitle: "KVMobile 主机端助手",
+        heroSub: "无需切换主机输入法，直接输入中文与 Emoji，并自动切换 KVM 麦克风/扬声器——全程纯 USB HID 通信。",
+        trustHid: "纯 USB HID",
+        trustPorts: "无网络端口",
+        trustOss: "MIT 开源可审计",
+        mobileHint: "当前正在手机浏览？在需要被控的电脑上打开此链接即可安装。",
+        copyPage: "复制链接",
+        recommended: "当前系统",
+        macSub: "macOS 14+ · Apple Silicon 与 Intel 通用 · 已签名并经 Apple 公证",
+        macBtn: "下载 .dmg",
+        macStep1: "打开下载的 .dmg，将 KVMobile Helper 拖入「应用程序」文件夹。",
+        macStep2: "启动后，在「系统设置 → 隐私与安全性 → 辅助功能」中勾选允许。",
+        macStep3: "随时点击顶部菜单栏图标，可开关「登录时启动」、剪贴板输入或音频切流。",
+        winSub: "Windows 10 / 11 · 单文件托盘程序 · 零外部依赖",
+        winBtn: "下载 .exe",
+        winCliLabel: "或在 PowerShell 一行安装（使用系统自带 .NET 本机编译，避开 SmartScreen 提示）：",
+        winStep1: "直接双击 KVMobileHelper.exe，或在 PowerShell 运行上方一键命令。",
+        winStep2: "右键右下角系统托盘图标，即可勾选「开机自启」、暂停或退出。",
+        linuxSub: "支持 Wayland 与 X11 · 内核 evdev/uinput · 零 pip 依赖",
+        linuxBtn: "下载 .tar.gz",
+        linuxCliLabel: "一行命令安装（自动配置 systemd --user 服务）：",
+        linuxStep1: "确保系统已安装剪贴板工具：wl-clipboard（Wayland）或 xclip / xsel（X11）。",
+        linuxStep2: "按安装脚本提示执行一次 input 用户组与 udev 规则命令即可生效。",
         copy: "复制",
         copied: "已复制",
-        sourceLink: "查看开源代码 (MIT)",
-        releasesLink: "所有版本",
-        toggle: "English"
+        sourceLink: "查看 GitHub 源码",
+        releasesLink: "所有版本与 SHA-256",
+        toggle: "EN"
       }
     };
 
@@ -274,31 +747,65 @@
       });
       document.getElementById("langToggle").textContent = dict.toggle;
     }
+
     document.getElementById("langToggle").addEventListener("click", () => {
       lang = lang === "zh" ? "en" : "zh";
       renderLang();
     });
 
-    // Detect visitor OS and move matching card first
-    const ua = navigator.userAgent.toLowerCase();
-    const detected = ua.includes("mac") ? "mac" : ua.includes("win") ? "win" : ua.includes("linux") ? "linux" : null;
-    if (detected) {
-      const grid = document.getElementById("cards");
-      const card = grid.querySelector(`[data-os="${detected}"]`);
-      if (card) {
-        card.classList.add("recommended");
-        const badge = card.querySelector(`[data-rec="${detected}"]`);
-        if (badge) badge.hidden = false;
-        grid.prepend(card);
-      }
+    // OS tabs with keyboard navigation
+    const tabs = Array.from(document.querySelectorAll(".os-tab"));
+    function selectOS(os) {
+      tabs.forEach(tab => {
+        const active = tab.dataset.os === os;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+        const panel = document.getElementById(tab.getAttribute("aria-controls"));
+        if (panel) panel.hidden = !active;
+      });
     }
 
-    document.querySelectorAll("[data-copy]").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const text = document.getElementById(btn.getAttribute("data-copy")).textContent;
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => selectOS(tab.dataset.os));
+      tab.addEventListener("keydown", e => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        const next = tabs[(idx + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+        selectOS(next.dataset.os);
+        next.focus();
+      });
+    });
+
+    // Detect OS vs Mobile
+    const ua = navigator.userAgent || "";
+    const isMobile = /iPhone|iPad|iPod|Android/i.test(ua);
+    if (isMobile) {
+      document.getElementById("mobileBanner").hidden = false;
+      selectOS("mac");
+    } else {
+      const lower = ua.toLowerCase();
+      const detected = lower.includes("mac") ? "mac" : lower.includes("win") ? "win" : lower.includes("linux") ? "linux" : "mac";
+      const badge = document.querySelector(`[data-rec="${detected}"]`);
+      if (badge) badge.hidden = false;
+      selectOS(detected);
+    }
+
+    async function copyText(text, btn, defaultKey) {
+      try {
         await navigator.clipboard.writeText(text);
         btn.textContent = copy[lang].copied;
-        setTimeout(() => { btn.textContent = copy[lang].copy; }, 1500);
+        setTimeout(() => { btn.textContent = copy[lang][defaultKey]; }, 1500);
+      } catch {}
+    }
+
+    document.getElementById("copyPageBtn").addEventListener("click", e => {
+      copyText(window.location.href, e.currentTarget, "copyPage");
+    });
+
+    document.querySelectorAll("[data-copy]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const target = document.getElementById(btn.getAttribute("data-copy"));
+        if (target) copyText(target.textContent.trim(), btn, "copy");
       });
     });
 
@@ -310,10 +817,14 @@
         if (!rel || !Array.isArray(rel.assets)) return;
         const mac = rel.assets.find(a => a.name.endsWith(".dmg"));
         const win = rel.assets.find(a => a.name.endsWith(".exe"));
+        const lin = rel.assets.find(a => a.name.endsWith(".tar.gz"));
         if (mac) document.getElementById("macDownload").href = mac.browser_download_url;
         if (win) document.getElementById("winDownload").href = win.browser_download_url;
+        if (lin) document.getElementById("linuxDownload").href = lin.browser_download_url;
         if (rel.tag_name) {
-          document.getElementById("versionLabel").textContent = `Latest ${rel.tag_name} · `;
+          const pill = document.getElementById("versionPill");
+          pill.textContent = rel.tag_name;
+          pill.hidden = false;
         }
       })
       .catch(() => {});
