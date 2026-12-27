@@ -41,11 +41,14 @@ jobs:
 
       - name: Import Developer ID certificate (if configured)
         id: cert
-        if: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
         run: |
+          if [[ -z "$MACOS_CERT_P12_BASE64" ]]; then
+            echo "No signing certificate configured; building ad-hoc."
+            exit 0
+          fi
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
           KEYCHAIN_PASSWORD="$(openssl rand -hex 16)"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
