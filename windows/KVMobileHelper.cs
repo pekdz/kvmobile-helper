@@ -385,13 +385,102 @@ namespace KVMobileHelper
     internal sealed class TrayContext : ApplicationContext
     {
         private const double TimeoutSeconds = 10.0;
+        private const int WM_INPUT = 0x00FF;
+        private const int WM_INPUT_DEVICE_CHANGE = 0x00FE;
+        private const uint RIDEV_INPUTSINK = 0x00000100;
+        private const uint RIDEV_DEVNOTIFY = 0x00002000;
+        private const uint RID_INPUT = 0x10000003;
+        private const uint RIDI_DEVICENAME = 0x20000007;
+        private const uint RIM_TYPEMOUSE = 0;
+        private const uint RIM_TYPEKEYBOARD = 1;
 
-        private readonly Form _invoker = new Form { ShowInTaskbar = false, WindowState = FormWindowState.Minimized };
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTDEVICE
+        {
+            public ushort usUsagePage;
+            public ushort usUsage;
+            public uint dwFlags;
+            public IntPtr hwndTarget;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWINPUTHEADER
+        {
+            public uint dwType;
+            public uint dwSize;
+            public IntPtr hDevice;
+            public IntPtr wParam;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RAWMOUSE
+        {
+            public ushort usFlags;
+            public uint ulButtons;
+            public uint ulRawButtons;
+            public int lLastX;
+            public int lLastY;
+            public uint ulExtraInformation;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct RAWKEYBOARD
+        {
+            public ushort MakeCode;
+            public ushort Flags;
+            public ushort Reserved;
+            public ushort VKey;
+            public uint Message;
+            public uint ExtraInformation;
+        }
+
+        private const ushort RI_KEY_BREAK = 0x0001;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RegisterRawInputDevices(RAWINPUTDEVICE[] pRawInputDevices, uint uiNumDevices, uint cbSize);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetRawInputData(IntPtr hRawInput, uint uiCommand, IntPtr pData, ref uint pcbSize, uint cbSizeHeader);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint GetRawInputDeviceInfo(IntPtr hDevice, uint uiCommand, StringBuilder pData, ref uint pcbSize);
+
+        private sealed class MessageWindow : Form
+        {
+            private readonly Action<IntPtr> _onRawInput;
+            private readonly Action _onDeviceChange;
+
+            public MessageWindow(Action<IntPtr> onRawInput, Action onDeviceChange)
+            {
+                _onRawInput = onRawInput;
+                _onDeviceChange = onDeviceChange;
+                ShowInTaskbar = false;
+                WindowState = FormWindowState.Minimized;
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_INPUT)
+                {
+                    _onRawInput(m.LParam);
+                }
+                else if (m.Msg == WM_INPUT_DEVICE_CHANGE)
+                {
+                    _onDeviceChange();
+                }
+                base.WndProc(ref m);
+            }
+        }
+
+        private readonly MessageWindow _invoker;
         private readonly NotifyIcon _trayIcon;
         private readonly ToolStripMenuItem _enabledItem;
         private readonly ToolStripMenuItem _clipboardItem;
         private readonly ToolStripMenuItem _audioItem;
         private readonly ToolStripMenuItem _restoreAudioItem;
+        private readonly ToolStripMenuItem _displayItem;
+        private readonly ToolStripMenuItem _restoreDisplayItem;
         private readonly ToolStripMenuItem _launchAtLoginItem;
         private readonly NativeMethods.LowLevelKeyboardProc _hookProc;
         private IntPtr _hookHandle = IntPtr.Zero;
@@ -400,6 +489,7 @@ namespace KVMobileHelper
         private bool _isPaused;
         private bool _clipboardEnabled = true;
         private bool _audioSwitchingEnabled = true;
+        private bool _displayOptimizationEnabled = true;
         private const string RegistryPath = @"Software\KVMobile\Helper";
         private const string RunRegistryPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         private const string RunValueName = "KVMobileHelper";
@@ -408,20 +498,27 @@ namespace KVMobileHelper
         private DateTime _lastEventUtc = DateTime.MinValue;
         private bool _swallowStartKeyUp;
         private bool _swallowEndKeyUp;
+        private readonly Dictionary<IntPtr, string> _deviceNameCache = new Dictionary<IntPtr, string>();
+        private string _kvmHidVidPid;
 
         public TrayContext()
         {
-            // Ensure handle is created for marshaling callbacks onto the STA UI thread.
+            _invoker = new MessageWindow(OnRawInput, OnRawInputDeviceChange);
+            // Ensure handle is created for marshaling callbacks onto the STA UI thread and receiving WM_INPUT.
             var _ = _invoker.Handle;
+            RegisterRawInput();
 
             _isZh = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", StringComparison.OrdinalIgnoreCase);
             _clipboardEnabled = LoadBoolSetting("ClipboardEnabled", true);
             _audioSwitchingEnabled = LoadBoolSetting("AudioSwitchingEnabled", true);
+            _displayOptimizationEnabled = LoadBoolSetting("DisplayOptimizationEnabled", true);
             var menu = new ContextMenuStrip();
             _enabledItem = new ToolStripMenuItem(_isZh ? "启用助手" : "Enable Helper", null, OnToggleEnabled) { Checked = true };
             _clipboardItem = new ToolStripMenuItem(_isZh ? "剪贴板输入" : "Clipboard Input", null, OnToggleClipboard) { Checked = _clipboardEnabled };
             _audioItem = new ToolStripMenuItem(_isZh ? "自动切换音频设备" : "Switch Audio Devices Automatically", null, OnToggleAudio) { Checked = _audioSwitchingEnabled };
             _restoreAudioItem = new ToolStripMenuItem(_isZh ? "还原音频设备" : "Restore Audio Devices", null, OnRestoreAudio) { Visible = false };
+            _displayItem = new ToolStripMenuItem(_isZh ? "自动优化 KVM 显示" : "Optimize Display for KVM", null, OnToggleDisplay) { Checked = _displayOptimizationEnabled };
+            _restoreDisplayItem = new ToolStripMenuItem(_isZh ? "还原主显示器" : "Restore Main Display", null, OnRestoreDisplay) { Visible = false };
             _launchAtLoginItem = new ToolStripMenuItem(_isZh ? "开机自启" : "Launch at Login", null, OnToggleLaunchAtLogin) { Checked = IsLaunchAtLoginEnabled() };
             var exitItem = new ToolStripMenuItem(_isZh ? "退出" : "Exit", null, OnExit);
 
@@ -430,6 +527,8 @@ namespace KVMobileHelper
             menu.Items.Add(_clipboardItem);
             menu.Items.Add(_audioItem);
             menu.Items.Add(_restoreAudioItem);
+            menu.Items.Add(_displayItem);
+            menu.Items.Add(_restoreDisplayItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(_launchAtLoginItem);
             menu.Items.Add(new ToolStripSeparator());
@@ -587,6 +686,15 @@ namespace KVMobileHelper
             }
             if (decoded.IsCommand)
             {
+                if (decoded.Text.StartsWith("disp:", StringComparison.Ordinal))
+                {
+                    if (_displayOptimizationEnabled)
+                    {
+                        DisplayOptimizer.Handle(decoded.Text);
+                        RefreshMenuState();
+                    }
+                    return;
+                }
                 if (_audioSwitchingEnabled)
                 {
                     AudioDeviceSwitcher.Handle(decoded.Text);
@@ -600,9 +708,198 @@ namespace KVMobileHelper
             }
         }
 
+        private void RegisterRawInput()
+        {
+            try
+            {
+                var devices = new RAWINPUTDEVICE[2];
+                devices[0] = new RAWINPUTDEVICE
+                {
+                    usUsagePage = 0x01,
+                    usUsage = 0x02, // Mouse
+                    dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
+                    hwndTarget = _invoker.Handle
+                };
+                devices[1] = new RAWINPUTDEVICE
+                {
+                    usUsagePage = 0x01,
+                    usUsage = 0x06, // Keyboard
+                    dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
+                    hwndTarget = _invoker.Handle
+                };
+                RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf(typeof(RAWINPUTDEVICE)));
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnRawInputDeviceChange()
+        {
+            _deviceNameCache.Clear();
+        }
+
+        private void OnRawInput(IntPtr hRawInput)
+        {
+            try
+            {
+                uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
+                uint size = 0;
+                if (GetRawInputData(hRawInput, RID_INPUT, IntPtr.Zero, ref size, headerSize) != 0 || size < headerSize)
+                {
+                    return;
+                }
+
+                IntPtr buffer = Marshal.AllocHGlobal((int)size);
+                try
+                {
+                    if (GetRawInputData(hRawInput, RID_INPUT, buffer, ref size, headerSize) != size)
+                    {
+                        return;
+                    }
+                    var header = (RAWINPUTHEADER)Marshal.PtrToStructure(buffer, typeof(RAWINPUTHEADER));
+                    if (header.hDevice == IntPtr.Zero)
+                    {
+                        return;
+                    }
+
+                    string deviceName = GetRawInputDeviceName(header.hDevice);
+                    if (string.IsNullOrEmpty(deviceName))
+                    {
+                        return;
+                    }
+
+                    // Learn the KVM's VID/PID exclusively from Hyper+[ / Hyper+] tunnel delimiter key-downs.
+                    if (header.dwType == RIM_TYPEKEYBOARD)
+                    {
+                        if (size < headerSize + (uint)Marshal.SizeOf(typeof(RAWKEYBOARD)))
+                        {
+                            return;
+                        }
+                        IntPtr kbdPtr = new IntPtr(buffer.ToInt64() + headerSize);
+                        var kbd = (RAWKEYBOARD)Marshal.PtrToStructure(kbdPtr, typeof(RAWKEYBOARD));
+                        bool isDelimiter = (kbd.VKey == NativeMethods.VK_OEM_4 || kbd.VKey == NativeMethods.VK_OEM_6)
+                            && NativeMethods.IsHyperDown();
+                        if (isDelimiter && (kbd.Flags & RI_KEY_BREAK) == 0)
+                        {
+                            string vidPid = ExtractVidPid(deviceName);
+                            if (!string.IsNullOrEmpty(vidPid))
+                            {
+                                _kvmHidVidPid = vidPid;
+                            }
+                            return;
+                        }
+                        if (isDelimiter || _isReceiving)
+                        {
+                            return;
+                        }
+                    }
+
+                    if (!DisplayOptimizer.IsDisplayOptimized)
+                    {
+                        return;
+                    }
+                    if ((DateTime.UtcNow - DisplayOptimizer.LastOptimizedUtc).TotalSeconds < 0.5)
+                    {
+                        return;
+                    }
+
+                    if (header.dwType == RIM_TYPEMOUSE)
+                    {
+                        if (size < headerSize + (uint)Marshal.SizeOf(typeof(RAWMOUSE)))
+                        {
+                            return;
+                        }
+                        IntPtr mousePtr = new IntPtr(buffer.ToInt64() + headerSize);
+                        var mouse = (RAWMOUSE)Marshal.PtrToStructure(mousePtr, typeof(RAWMOUSE));
+                        if (mouse.lLastX == 0 && mouse.lLastY == 0 && (mouse.ulButtons & 0xFFFF) == 0)
+                        {
+                            return;
+                        }
+                    }
+                    else if (header.dwType != RIM_TYPEKEYBOARD)
+                    {
+                        return;
+                    }
+
+                    // Do not risk a false revert if we have not yet learned the KVM's USB VID/PID.
+                    if (string.IsNullOrEmpty(_kvmHidVidPid))
+                    {
+                        return;
+                    }
+
+                    string lower = deviceName.ToLowerInvariant();
+                    if (lower.Contains(_kvmHidVidPid.ToLowerInvariant())
+                        || lower.Contains("kvm")
+                        || lower.Contains("sipeed")
+                        || lower.Contains("glkvm")
+                        || lower.Contains("nanokvm")
+                        || lower.Contains("jetkvm")
+                        || lower.Contains("pikvm"))
+                    {
+                        return;
+                    }
+
+                    DisplayOptimizer.Restore();
+                    RefreshMenuState();
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private string GetRawInputDeviceName(IntPtr hDevice)
+        {
+            string cached;
+            if (_deviceNameCache.TryGetValue(hDevice, out cached))
+            {
+                return cached;
+            }
+            uint charCount = 0;
+            GetRawInputDeviceInfo(hDevice, RIDI_DEVICENAME, null, ref charCount);
+            if (charCount == 0 || charCount > 1024)
+            {
+                return null;
+            }
+            var sb = new StringBuilder((int)charCount);
+            if (GetRawInputDeviceInfo(hDevice, RIDI_DEVICENAME, sb, ref charCount) == uint.MaxValue)
+            {
+                return null;
+            }
+            string name = sb.ToString();
+            if (_deviceNameCache.Count >= 64)
+            {
+                _deviceNameCache.Clear();
+            }
+            _deviceNameCache[hDevice] = name;
+            return name;
+        }
+
+        private static string ExtractVidPid(string devicePath)
+        {
+            if (string.IsNullOrEmpty(devicePath)) return null;
+            string upper = devicePath.ToUpperInvariant();
+            int vidIdx = upper.IndexOf("VID_", StringComparison.Ordinal);
+            if (vidIdx < 0 || vidIdx + 8 > upper.Length) return null;
+            int pidIdx = upper.IndexOf("PID_", vidIdx, StringComparison.Ordinal);
+            if (pidIdx < 0 || pidIdx + 8 > upper.Length) return null;
+            return upper.Substring(vidIdx, 8) + "&" + upper.Substring(pidIdx, 8);
+        }
+
         private void OnRestoreAudio(object sender, EventArgs e)
         {
             AudioDeviceSwitcher.ResetAll();
+            RefreshMenuState();
+        }
+
+        private void OnRestoreDisplay(object sender, EventArgs e)
+        {
+            DisplayOptimizer.Restore();
             RefreshMenuState();
         }
 
@@ -613,6 +910,7 @@ namespace KVMobileHelper
             {
                 ResetState();
                 AudioDeviceSwitcher.ResetAll();
+                DisplayOptimizer.Restore();
             }
             RefreshMenuState();
         }
@@ -631,6 +929,17 @@ namespace KVMobileHelper
             if (!_audioSwitchingEnabled)
             {
                 AudioDeviceSwitcher.ResetAll();
+            }
+            RefreshMenuState();
+        }
+
+        private void OnToggleDisplay(object sender, EventArgs e)
+        {
+            _displayOptimizationEnabled = !_displayOptimizationEnabled;
+            SaveBoolSetting("DisplayOptimizationEnabled", _displayOptimizationEnabled);
+            if (!_displayOptimizationEnabled)
+            {
+                DisplayOptimizer.Restore();
             }
             RefreshMenuState();
         }
@@ -739,6 +1048,9 @@ namespace KVMobileHelper
             _audioItem.Checked = _audioSwitchingEnabled;
             _audioItem.Enabled = isActive;
             _restoreAudioItem.Visible = AudioDeviceSwitcher.IsAudioRouted;
+            _displayItem.Checked = _displayOptimizationEnabled;
+            _displayItem.Enabled = isActive;
+            _restoreDisplayItem.Visible = DisplayOptimizer.IsDisplayOptimized;
         }
 
         private void OnExit(object sender, EventArgs e)
@@ -751,6 +1063,7 @@ namespace KVMobileHelper
             if (disposing)
             {
                 AudioDeviceSwitcher.ResetAll();
+                DisplayOptimizer.Restore();
                 if (_hookHandle != IntPtr.Zero)
                 {
                     NativeMethods.UnhookWindowsHookEx(_hookHandle);
@@ -1085,6 +1398,480 @@ namespace KVMobileHelper
         }
     }
 
+    // MARK: - Windows CCD Display Optimization (Safe Duplicate-Only Mode)
+
+    internal static class DisplayOptimizer
+    {
+        private const uint QDC_ONLY_ACTIVE_PATHS = 0x00000002;
+        private const uint DISPLAYCONFIG_PATH_ACTIVE = 0x00000001;
+        private const uint DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE = 1;
+        private const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+        private const uint DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE = 3;
+        private const uint SDC_APPLY = 0x00000080;
+        private const uint SDC_USE_SUPPLIED_DISPLAY_CONFIG = 0x00000020;
+        private const uint SDC_ALLOW_CHANGES = 0x00000400;
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct LUID
+        {
+            public uint LowPart;
+            public int HighPart;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_RATIONAL
+        {
+            public uint Numerator;
+            public uint Denominator;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_2DREGION
+        {
+            public uint cx;
+            public uint cy;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct POINTL
+        {
+            public int x;
+            public int y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_PATH_SOURCE_INFO
+        {
+            public LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_PATH_TARGET_INFO
+        {
+            public LUID adapterId;
+            public uint id;
+            public uint modeInfoIdx;
+            public uint outputTechnology;
+            public uint rotation;
+            public uint scaling;
+            public DISPLAYCONFIG_RATIONAL refreshRate;
+            public uint scanLineOrdering;
+            public int targetAvailable;
+            public uint statusFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_PATH_INFO
+        {
+            public DISPLAYCONFIG_PATH_SOURCE_INFO sourceInfo;
+            public DISPLAYCONFIG_PATH_TARGET_INFO targetInfo;
+            public uint flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_VIDEO_SIGNAL_INFO
+        {
+            public ulong pixelRate;
+            public DISPLAYCONFIG_RATIONAL hSyncFreq;
+            public DISPLAYCONFIG_RATIONAL vSyncFreq;
+            public DISPLAYCONFIG_2DREGION activeSize;
+            public DISPLAYCONFIG_2DREGION totalSize;
+            public uint videoStandard;
+            public uint scanLineOrdering;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_TARGET_MODE
+        {
+            public DISPLAYCONFIG_VIDEO_SIGNAL_INFO targetVideoSignalInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_SOURCE_MODE
+        {
+            public uint width;
+            public uint height;
+            public uint pixelFormat;
+            public POINTL position;
+        }
+
+        [StructLayout(LayoutKind.Explicit, Size = 64)]
+        internal struct DISPLAYCONFIG_MODE_INFO
+        {
+            [FieldOffset(0)] public uint infoType;
+            [FieldOffset(4)] public uint id;
+            [FieldOffset(8)] public LUID adapterId;
+            [FieldOffset(16)] public DISPLAYCONFIG_TARGET_MODE targetMode;
+            [FieldOffset(16)] public DISPLAYCONFIG_SOURCE_MODE sourceMode;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_DEVICE_INFO_HEADER
+        {
+            public uint type;
+            public uint size;
+            public LUID adapterId;
+            public uint id;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        internal struct DISPLAYCONFIG_TARGET_DEVICE_NAME
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint flags;
+            public uint outputTechnology;
+            public ushort edidManufactureId;
+            public ushort edidProductCodeId;
+            public uint connectorInstance;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+            public string monitorFriendlyDeviceName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string monitorDevicePath;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct DISPLAYCONFIG_TARGET_PREFERRED_MODE
+        {
+            public DISPLAYCONFIG_DEVICE_INFO_HEADER header;
+            public uint width;
+            public uint height;
+            public DISPLAYCONFIG_TARGET_MODE targetMode;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+        [DllImport("user32.dll")]
+        private static extern int QueryDisplayConfig(
+            uint flags,
+            ref uint numPathArrayElements,
+            [Out] DISPLAYCONFIG_PATH_INFO[] pathArray,
+            ref uint numModeInfoArrayElements,
+            [Out] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+            IntPtr currentTopologyId);
+
+        [DllImport("user32.dll")]
+        private static extern int SetDisplayConfig(
+            uint numPathArrayElements,
+            [In] DISPLAYCONFIG_PATH_INFO[] pathArray,
+            uint numModeInfoArrayElements,
+            [In] DISPLAYCONFIG_MODE_INFO[] modeInfoArray,
+            uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_DEVICE_NAME requestPacket);
+
+        [DllImport("user32.dll")]
+        private static extern int DisplayConfigGetDeviceInfo(ref DISPLAYCONFIG_TARGET_PREFERRED_MODE requestPacket);
+
+        private static bool _isOptimized;
+        private static uint _savedWidth;
+        private static uint _savedHeight;
+        private static LUID _savedAdapterId;
+        private static uint _savedSourceId;
+        private static LUID _savedTargetAdapterId;
+        private static uint _savedTargetId;
+        private static DateTime _lastOptimizedUtc = DateTime.MinValue;
+
+        public static bool IsDisplayOptimized
+        {
+            get { return _isOptimized; }
+        }
+
+        public static DateTime LastOptimizedUtc
+        {
+            get { return _lastOptimizedUtc; }
+        }
+
+        public static void Handle(string command)
+        {
+            if (string.IsNullOrEmpty(command)) return;
+            string[] parts = command.Split(':');
+            if (parts.Length == 3 && parts[0] == "disp" && parts[1] == "on")
+            {
+                Optimize(parts[2]);
+            }
+            else if (parts.Length == 2 && parts[0] == "disp" && parts[1] == "off")
+            {
+                Restore();
+            }
+        }
+
+        public static void Restore()
+        {
+            if (!_isOptimized) return;
+
+            uint savedWidth = _savedWidth;
+            uint savedHeight = _savedHeight;
+            LUID savedAdapterId = _savedAdapterId;
+            uint savedSourceId = _savedSourceId;
+            LUID savedTargetAdapterId = _savedTargetAdapterId;
+            uint savedTargetId = _savedTargetId;
+
+            _isOptimized = false;
+            _savedWidth = 0;
+            _savedHeight = 0;
+            _savedSourceId = 0;
+            _savedTargetId = 0;
+            _lastOptimizedUtc = DateTime.MinValue;
+
+            try
+            {
+                if (savedWidth == 0 || savedHeight == 0) return;
+                DISPLAYCONFIG_PATH_INFO[] paths;
+                DISPLAYCONFIG_MODE_INFO[] modes;
+                if (!TryQueryActiveConfig(out paths, out modes)) return;
+
+                // Validate against the live configuration so user layout changes or newly connected monitors are never reverted.
+                int sourceModeIdx = FindMatchingCloneSourceModeIndex(paths, modes, savedAdapterId, savedSourceId, savedTargetAdapterId, savedTargetId);
+                if (sourceModeIdx < 0) return;
+
+                modes[sourceModeIdx].sourceMode.width = savedWidth;
+                modes[sourceModeIdx].sourceMode.height = savedHeight;
+                uint flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+                SetDisplayConfig((uint)paths.Length, paths, (uint)modes.Length, modes, flags);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void Optimize(string kvm)
+        {
+            try
+            {
+                DISPLAYCONFIG_PATH_INFO[] paths;
+                DISPLAYCONFIG_MODE_INFO[] modes;
+                if (!TryQueryActiveConfig(out paths, out modes)) return;
+
+                // Group active paths by source (adapterId + sourceInfo.id). Only act on clone groups (count >= 2).
+                var groups = new Dictionary<string, List<DISPLAYCONFIG_PATH_INFO>>();
+                for (int i = 0; i < paths.Length; i++)
+                {
+                    if ((paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) == 0) continue;
+                    string key = SourceKey(paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id);
+                    List<DISPLAYCONFIG_PATH_INFO> list;
+                    if (!groups.TryGetValue(key, out list))
+                    {
+                        list = new List<DISPLAYCONFIG_PATH_INFO>();
+                        groups[key] = list;
+                    }
+                    list.Add(paths[i]);
+                }
+
+                var cloneTargets = new List<DISPLAYCONFIG_PATH_INFO>();
+                foreach (var entry in groups.Values)
+                {
+                    if (entry.Count >= 2)
+                    {
+                        cloneTargets.AddRange(entry);
+                    }
+                }
+                if (cloneTargets.Count == 0) return;
+
+                DISPLAYCONFIG_PATH_INFO kvmPath;
+                if (!TryFindKvmTarget(cloneTargets, kvm, out kvmPath)) return;
+
+                uint prefWidth;
+                uint prefHeight;
+                if (!TryGetPreferredResolution(kvmPath.targetInfo.adapterId, kvmPath.targetInfo.id, out prefWidth, out prefHeight))
+                {
+                    return;
+                }
+                if (prefWidth == 0 || prefHeight == 0) return;
+
+                uint srcIdx = kvmPath.sourceInfo.modeInfoIdx;
+                if (srcIdx >= (uint)modes.Length || modes[srcIdx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                {
+                    return;
+                }
+
+                uint currentWidth = modes[srcIdx].sourceMode.width;
+                uint currentHeight = modes[srcIdx].sourceMode.height;
+                if (currentWidth == prefWidth && currentHeight == prefHeight)
+                {
+                    return;
+                }
+
+                bool savedNow = !_isOptimized;
+                if (savedNow)
+                {
+                    _savedWidth = currentWidth;
+                    _savedHeight = currentHeight;
+                    _savedAdapterId = kvmPath.sourceInfo.adapterId;
+                    _savedSourceId = kvmPath.sourceInfo.id;
+                    _savedTargetAdapterId = kvmPath.targetInfo.adapterId;
+                    _savedTargetId = kvmPath.targetInfo.id;
+                }
+
+                var workingModes = (DISPLAYCONFIG_MODE_INFO[])modes.Clone();
+                workingModes[srcIdx].sourceMode.width = prefWidth;
+                workingModes[srcIdx].sourceMode.height = prefHeight;
+
+                uint flags = SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES;
+                if (SetDisplayConfig((uint)paths.Length, paths, (uint)workingModes.Length, workingModes, flags) == 0)
+                {
+                    _isOptimized = true;
+                    _lastOptimizedUtc = DateTime.UtcNow;
+                }
+                else if (savedNow)
+                {
+                    _savedWidth = 0;
+                    _savedHeight = 0;
+                    _savedSourceId = 0;
+                    _savedTargetId = 0;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static bool TryQueryActiveConfig(out DISPLAYCONFIG_PATH_INFO[] paths, out DISPLAYCONFIG_MODE_INFO[] modes)
+        {
+            paths = null;
+            modes = null;
+            uint pathCount;
+            uint modeCount;
+            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, out pathCount, out modeCount) != 0)
+            {
+                return false;
+            }
+            if (pathCount == 0 || modeCount == 0)
+            {
+                return false;
+            }
+            paths = new DISPLAYCONFIG_PATH_INFO[pathCount];
+            modes = new DISPLAYCONFIG_MODE_INFO[modeCount];
+            return QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) == 0;
+        }
+
+        private static bool TryFindKvmTarget(List<DISPLAYCONFIG_PATH_INFO> targets, string kvm, out DISPLAYCONFIG_PATH_INFO matched)
+        {
+            matched = default(DISPLAYCONFIG_PATH_INFO);
+            string tag = (kvm ?? "").ToLowerInvariant();
+            string[] keywords;
+            if (tag == "nanokvm")
+                keywords = new[] { "nanokvm", "sipeed", "kvm", "ms2109", "ms2130", "macrosilicon" };
+            else if (tag == "comet")
+                keywords = new[] { "comet", "glkvm", "gl.inet", "gl-rm", "kvm" };
+            else if (tag == "jetkvm")
+                keywords = new[] { "jetkvm", "kvm" };
+            else if (tag == "pikvm")
+                keywords = new[] { "pikvm", "toshiba", "tc358743", "kvm" };
+            else if (tag.Length > 0)
+                keywords = new[] { tag, "kvm", "glkvm", "nanokvm", "comet", "jetkvm", "pikvm" };
+            else
+                keywords = new[] { "kvm", "glkvm", "nanokvm", "comet", "jetkvm", "pikvm" };
+
+            var names = new string[targets.Count];
+            for (int i = 0; i < targets.Count; i++)
+            {
+                names[i] = (GetTargetFriendlyName(targets[i].targetInfo.adapterId, targets[i].targetInfo.id) ?? "").ToLowerInvariant();
+            }
+
+            for (int k = 0; k < keywords.Length; k++)
+            {
+                for (int i = 0; i < targets.Count; i++)
+                {
+                    if (names[i].Contains(keywords[k]))
+                    {
+                        matched = targets[i];
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static string GetTargetFriendlyName(LUID adapterId, uint targetId)
+        {
+            var info = new DISPLAYCONFIG_TARGET_DEVICE_NAME();
+            info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            info.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_DEVICE_NAME));
+            info.header.adapterId = adapterId;
+            info.header.id = targetId;
+            if (DisplayConfigGetDeviceInfo(ref info) != 0)
+            {
+                return null;
+            }
+            return info.monitorFriendlyDeviceName;
+        }
+
+        private static bool TryGetPreferredResolution(LUID adapterId, uint targetId, out uint width, out uint height)
+        {
+            width = 0;
+            height = 0;
+            var info = new DISPLAYCONFIG_TARGET_PREFERRED_MODE();
+            info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
+            info.header.size = (uint)Marshal.SizeOf(typeof(DISPLAYCONFIG_TARGET_PREFERRED_MODE));
+            info.header.adapterId = adapterId;
+            info.header.id = targetId;
+            if (DisplayConfigGetDeviceInfo(ref info) != 0)
+            {
+                return false;
+            }
+            width = info.width;
+            height = info.height;
+            return true;
+        }
+
+        private static int FindMatchingCloneSourceModeIndex(
+            DISPLAYCONFIG_PATH_INFO[] paths,
+            DISPLAYCONFIG_MODE_INFO[] modes,
+            LUID savedAdapterId,
+            uint savedSourceId,
+            LUID savedTargetAdapterId,
+            uint savedTargetId)
+        {
+            var counts = new Dictionary<string, int>();
+            string targetKey = SourceKey(savedAdapterId, savedSourceId);
+            bool hasMatchingTarget = false;
+            int sourceModeIdx = -1;
+
+            for (int i = 0; i < paths.Length; i++)
+            {
+                if ((paths[i].flags & DISPLAYCONFIG_PATH_ACTIVE) == 0) continue;
+                string key = SourceKey(paths[i].sourceInfo.adapterId, paths[i].sourceInfo.id);
+                int count;
+                counts.TryGetValue(key, out count);
+                counts[key] = count + 1;
+
+                if (key == targetKey)
+                {
+                    if (paths[i].targetInfo.adapterId.HighPart == savedTargetAdapterId.HighPart
+                        && paths[i].targetInfo.adapterId.LowPart == savedTargetAdapterId.LowPart
+                        && paths[i].targetInfo.id == savedTargetId)
+                    {
+                        hasMatchingTarget = true;
+                    }
+                    uint idx = paths[i].sourceInfo.modeInfoIdx;
+                    if (sourceModeIdx < 0 && idx < (uint)modes.Length && modes[idx].infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                    {
+                        sourceModeIdx = (int)idx;
+                    }
+                }
+            }
+
+            int groupCount;
+            if (!counts.TryGetValue(targetKey, out groupCount) || groupCount < 2 || !hasMatchingTarget)
+            {
+                return -1;
+            }
+            return sourceModeIdx;
+        }
+
+        private static string SourceKey(LUID adapterId, uint sourceId)
+        {
+            return adapterId.HighPart.ToString(CultureInfo.InvariantCulture)
+                + ":" + adapterId.LowPart.ToString(CultureInfo.InvariantCulture)
+                + ":" + sourceId.ToString(CultureInfo.InvariantCulture);
+        }
+    }
+
     internal static class Program
     {
         [STAThread]
@@ -1149,8 +1936,18 @@ namespace KVMobileHelper
             cmdBytes.AddRange(Encoding.UTF8.GetBytes("mic:on:nanokvm"));
             string cmdSample = EncodePacketForTest(cmdBytes.ToArray());
 
+            var dispOnBytes = new List<byte> { 0x20 };
+            dispOnBytes.AddRange(Encoding.UTF8.GetBytes("disp:on:comet"));
+            string dispOnSample = EncodePacketForTest(dispOnBytes.ToArray());
+
+            var dispOffBytes = new List<byte> { 0x20 };
+            dispOffBytes.AddRange(Encoding.UTF8.GetBytes("disp:off"));
+            string dispOffSample = EncodePacketForTest(dispOffBytes.ToArray());
+
             TunnelDecoder.DecodedPayload decoded;
             TunnelDecoder.DecodedPayload cmdDecoded;
+            TunnelDecoder.DecodedPayload dispOnDecoded;
+            TunnelDecoder.DecodedPayload dispOffDecoded;
             TunnelDecoder.DecodedPayload bad;
             if (!TunnelDecoder.TryDecode(sample, out decoded)
                 || decoded.IsCommand
@@ -1159,11 +1956,28 @@ namespace KVMobileHelper
                 || !TunnelDecoder.TryDecode(cmdSample, out cmdDecoded)
                 || !cmdDecoded.IsCommand
                 || cmdDecoded.Text != "mic:on:nanokvm"
+                || !TunnelDecoder.TryDecode(dispOnSample, out dispOnDecoded)
+                || !dispOnDecoded.IsCommand
+                || dispOnDecoded.Text != "disp:on:comet"
+                || !TunnelDecoder.TryDecode(dispOffSample, out dispOffDecoded)
+                || !dispOffDecoded.IsCommand
+                || dispOffDecoded.Text != "disp:off"
                 || TunnelDecoder.TryDecode(sample + "a", out bad))
             {
                 Console.Error.WriteLine("Self-test failed.");
                 return 1;
             }
+
+            if (Marshal.SizeOf(typeof(DisplayOptimizer.DISPLAYCONFIG_PATH_INFO)) != 72
+                || Marshal.SizeOf(typeof(DisplayOptimizer.DISPLAYCONFIG_MODE_INFO)) != 64
+                || Marshal.SizeOf(typeof(DisplayOptimizer.DISPLAYCONFIG_TARGET_DEVICE_NAME)) != 420
+                || Marshal.SizeOf(typeof(DisplayOptimizer.DISPLAYCONFIG_TARGET_PREFERRED_MODE)) != 80
+                || Marshal.SizeOf(typeof(TrayContext.RAWKEYBOARD)) != 16)
+            {
+                Console.Error.WriteLine("Self-test failed: struct size mismatch.");
+                return 1;
+            }
+
             Console.WriteLine("Self-test passed. Text and commands decoded successfully.");
             return 0;
         }

@@ -188,6 +188,7 @@ private final class TunnelTap {
     }
     var clipboardEnabled = true
     var audioSwitchingEnabled = true
+    var displayOptimizationEnabled = true
     var isRunning: Bool { tap != nil }
 
     init(verbose: Bool) {
@@ -275,8 +276,9 @@ private final class TunnelTap {
                     swallowEndKeyUp = true
                     let allowClipboard = clipboardEnabled
                     let allowAudio = audioSwitchingEnabled
+                    let allowDisplay = displayOptimizationEnabled
                     DispatchQueue.main.async { [verbose] in
-                        Self.deliver(payload, allowClipboard: allowClipboard, allowAudio: allowAudio, verbose: verbose)
+                        Self.deliver(payload, allowClipboard: allowClipboard, allowAudio: allowAudio, allowDisplay: allowDisplay, verbose: verbose)
                     }
                     return nil
                 }
@@ -316,7 +318,7 @@ private final class TunnelTap {
         lastEventTime = Date.distantPast
     }
 
-    private static func deliver(_ payload: String, allowClipboard: Bool, allowAudio: Bool, verbose: Bool) {
+    private static func deliver(_ payload: String, allowClipboard: Bool, allowAudio: Bool, allowDisplay: Bool, verbose: Bool) {
         guard let decoded = TunnelDecoder.decode(payload) else {
             log("Dropped invalid tunnel payload (length=\(payload.count)).")
             return
@@ -326,8 +328,13 @@ private final class TunnelTap {
             guard allowClipboard else { return }
             PasteInjector.paste(text, pressReturn: pressesReturn, verbose: verbose)
         case .command(let command):
-            guard allowAudio else { return }
-            AudioDeviceSwitcher.handle(command, verbose: verbose)
+            if command.hasPrefix("disp:") {
+                guard allowDisplay else { return }
+                DisplayOptimizer.handle(command, verbose: verbose)
+            } else {
+                guard allowAudio else { return }
+                AudioDeviceSwitcher.handle(command, verbose: verbose)
+            }
         }
     }
 }
@@ -546,6 +553,271 @@ private enum AudioDeviceSwitcher {
     }
 }
 
+// MARK: - Mirrored Display Optimization ("Optimize for" Master Swap)
+
+private enum DisplayOptimizer {
+    struct DisplayMirrorEntry {
+        let id: CGDirectDisplayID
+        let inMirrorSet: Bool
+        let mirrors: CGDirectDisplayID
+    }
+
+    private typealias CreateInfoDictFn = @convention(c) (CGDirectDisplayID) -> Unmanaged<CFDictionary>?
+
+    private static let createInfoDictionary: CreateInfoDictFn? = {
+        guard let handle = dlopen("/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay", RTLD_LAZY),
+              let sym = dlsym(handle, "CoreDisplay_DisplayCreateInfoDictionary")
+        else { return nil }
+        return unsafeBitCast(sym, to: CreateInfoDictFn.self)
+    }()
+
+    enum SwapResult: Equatable {
+        case switched
+        case unchanged
+        case leftUnmirrored
+    }
+
+    struct MirrorOperations {
+        let singleTransactionSwap: (_ newMaster: CGDirectDisplayID, _ mirrorSet: [CGDirectDisplayID], _ verbose: Bool) -> Bool
+        let unmirrorAll: (_ mirrorSet: [CGDirectDisplayID], _ verbose: Bool) -> Bool
+        let applyMirror: (_ master: CGDirectDisplayID, _ mirrorSet: [CGDirectDisplayID]) -> Bool
+
+        static let live = MirrorOperations(
+            singleTransactionSwap: { newMaster, mirrorSet, verbose in
+                var config: CGDisplayConfigRef?
+                guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
+                    return false
+                }
+                var err = CGConfigureDisplayMirrorOfDisplay(cfg, newMaster, kCGNullDirectDisplay)
+                if err == .success {
+                    for id in mirrorSet where id != newMaster {
+                        err = CGConfigureDisplayMirrorOfDisplay(cfg, id, newMaster)
+                        if err != .success { break }
+                    }
+                }
+                if err == .success {
+                    let completeErr = CGCompleteDisplayConfiguration(cfg, .forSession)
+                    if completeErr == .success {
+                        return true
+                    }
+                    if verbose { log("Display: single-transaction mirror swap failed (\(completeErr.rawValue)), trying 2-phase.") }
+                    return false
+                }
+                CGCancelDisplayConfiguration(cfg)
+                if verbose { log("Display: single-transaction mirror configure failed (\(err.rawValue)), trying 2-phase.") }
+                return false
+            },
+            unmirrorAll: { mirrorSet, verbose in
+                var unmirrorConfig: CGDisplayConfigRef?
+                guard CGBeginDisplayConfiguration(&unmirrorConfig) == .success, let unmirrorCfg = unmirrorConfig else {
+                    return false
+                }
+                var err: CGError = .success
+                for id in mirrorSet {
+                    err = CGConfigureDisplayMirrorOfDisplay(unmirrorCfg, id, kCGNullDirectDisplay)
+                    if err != .success { break }
+                }
+                if err != .success {
+                    CGCancelDisplayConfiguration(unmirrorCfg)
+                    return false
+                }
+                let complete = CGCompleteDisplayConfiguration(unmirrorCfg, .forSession)
+                if complete != .success, verbose {
+                    log("Display: 2-phase unmirror failed (\(complete.rawValue)).")
+                }
+                return complete == .success
+            },
+            applyMirror: { master, mirrorSet in
+                var config: CGDisplayConfigRef?
+                guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
+                    return false
+                }
+                var err: CGError = .success
+                for id in mirrorSet where id != master {
+                    err = CGConfigureDisplayMirrorOfDisplay(cfg, id, master)
+                    if err != .success { break }
+                }
+                if err != .success {
+                    CGCancelDisplayConfiguration(cfg)
+                    return false
+                }
+                return CGCompleteDisplayConfiguration(cfg, .forSession) == .success
+            }
+        )
+    }
+
+    struct Restoration {
+        let originalMaster: CGDirectDisplayID
+        let members: [CGDirectDisplayID]
+        let optimizedMaster: CGDirectDisplayID
+        /// Only a failed two-phase rollback gives us permission to recreate a mirror set.
+        var leftUnmirrored: Bool = false
+
+        /// Return false only when the helper should keep the recovery state for another attempt.
+        mutating func restore(in displays: [DisplayMirrorEntry], ops: MirrorOperations, verbose: Bool) -> Bool {
+            if leftUnmirrored {
+                guard members.allSatisfy({ id in displays.contains { $0.id == id && !$0.inMirrorSet } }) else { return true }
+                return ops.applyMirror(originalMaster, members)
+            }
+
+            // Extend, a different mirror group, or a different master is the user's new layout.
+            guard let group = groupMirrorSets(displays).first(where: { $0.contains(originalMaster) }),
+                  Set(group) == Set(members),
+                  displays.contains(where: { $0.id == originalMaster && $0.mirrors == optimizedMaster })
+            else { return true }
+
+            let result = setMirrorMaster(originalMaster, previousMaster: optimizedMaster, in: group, ops: ops, verbose: verbose)
+            leftUnmirrored = result == .leftUnmirrored
+            return result == .switched
+        }
+    }
+
+    private static var restoration: Restoration?
+    static var onStateChange: (() -> Void)?
+
+    static var isDisplayOptimized: Bool { restoration != nil }
+
+    static func handle(_ command: String, verbose: Bool) {
+        let parts = command.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 3, parts[0] == "disp", parts[1] == "on" {
+            optimize(kvm: parts[2], verbose: verbose)
+        } else if parts == ["disp", "off"] {
+            restore(verbose: verbose)
+        } else if verbose {
+            log("Ignored unknown display command: \(command)")
+        }
+    }
+
+    static func restore(verbose: Bool = false) {
+        guard var saved = restoration, let displays = onlineDisplays() else { return }
+        if saved.restore(in: displays, ops: .live, verbose: verbose) {
+            restoration = nil
+            onStateChange?()
+        } else {
+            restoration = saved
+            if verbose { log("Display: failed to restore mirror master; keeping recovery state.") }
+        }
+    }
+
+    private static func optimize(kvm: String, verbose: Bool) {
+        guard let displays = onlineDisplays() else { return }
+        let groups = groupMirrorSets(displays)
+        guard !groups.isEmpty else {
+            if verbose { log("Display: no mirrored display sets found; leaving layout unchanged.") }
+            return
+        }
+
+        guard let match = findKVMDisplay(in: groups, kvm: kvm) else {
+            log("Display: no matching KVM display found in mirrored sets for '\(kvm)'.")
+            return
+        }
+
+        guard let currentMaster = displays.first(where: { $0.id == match.displayID })?.mirrors,
+              currentMaster != kCGNullDirectDisplay else { return }
+
+        var saved = Restoration(
+            originalMaster: currentMaster, members: match.mirrorSet, optimizedMaster: match.displayID
+        )
+        switch setMirrorMaster(match.displayID, previousMaster: currentMaster, in: match.mirrorSet, ops: .live, verbose: verbose) {
+        case .switched:
+            log("Display: optimized mirror master for '\(displayName(match.displayID))'.")
+        case .unchanged:
+            return
+        case .leftUnmirrored:
+            saved.leftUnmirrored = true
+            log("Display: mirror swap and rollback failed; keeping recovery state.")
+        }
+        restoration = saved
+        onStateChange?()
+    }
+
+    private static func findKVMDisplay(in groups: [[CGDirectDisplayID]], kvm: String) -> (displayID: CGDirectDisplayID, mirrorSet: [CGDirectDisplayID])? {
+        let tag = kvm.lowercased()
+        let keywords: [String] = switch tag {
+        case "nanokvm": ["nanokvm", "sipeed", "kvm", "ms2109", "ms2130", "macrosilicon"]
+        case "comet": ["comet", "glkvm", "gl.inet", "gl-rm", "kvm"]
+        case "jetkvm": ["jetkvm", "kvm"]
+        case "pikvm": ["pikvm", "toshiba", "tc358743", "kvm"]
+        default: tag.isEmpty ? ["kvm", "glkvm", "nanokvm", "comet", "jetkvm", "pikvm"] : [tag, "kvm", "glkvm", "nanokvm", "comet", "jetkvm", "pikvm"]
+        }
+
+        // Pass 1: Match EDID product name against known KVM keywords.
+        for keyword in keywords {
+            for group in groups {
+                if let match = group.first(where: { displayName($0).lowercased().contains(keyword) }) {
+                    return (match, group)
+                }
+            }
+        }
+
+        // Pass 2: Fallback for a 2-display mirror set containing exactly one built-in display.
+        for group in groups where group.count == 2 {
+            let builtIn = group.filter { CGDisplayIsBuiltin($0) != 0 }
+            let external = group.filter { CGDisplayIsBuiltin($0) == 0 }
+            if builtIn.count == 1, let ext = external.first {
+                return (ext, group)
+            }
+        }
+        return nil
+    }
+
+    private static func onlineDisplays() -> [DisplayMirrorEntry]? {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return nil }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success, count > 0 else { return nil }
+        return ids.prefix(Int(count)).map {
+            DisplayMirrorEntry(id: $0, inMirrorSet: CGDisplayIsInMirrorSet($0) != 0, mirrors: CGDisplayMirrorsDisplay($0))
+        }
+    }
+
+    static func groupMirrorSets(_ entries: [DisplayMirrorEntry]) -> [[CGDirectDisplayID]] {
+        var byMaster: [CGDirectDisplayID: [CGDirectDisplayID]] = [:]
+        for entry in entries where entry.inMirrorSet {
+            let master = entry.mirrors == kCGNullDirectDisplay ? entry.id : entry.mirrors
+            byMaster[master, default: []].append(entry.id)
+        }
+        return byMaster.values.filter { $0.count >= 2 }
+    }
+
+    private static func displayName(_ id: CGDirectDisplayID) -> String {
+        guard let dict = createInfoDictionary?(id)?.takeRetainedValue() as? [String: Any],
+              let names = dict["DisplayProductName"] as? [String: String]
+        else { return "" }
+        return names["en_US"] ?? names["en"] ?? names.values.sorted().first ?? ""
+    }
+
+    static func setMirrorMaster(
+        _ newMaster: CGDirectDisplayID,
+        previousMaster: CGDirectDisplayID,
+        in mirrorSet: [CGDirectDisplayID],
+        ops: MirrorOperations,
+        verbose: Bool
+    ) -> SwapResult {
+        // Attempt 1: Single CoreGraphics transaction.
+        if ops.singleTransactionSwap(newMaster, mirrorSet, verbose) {
+            return .switched
+        }
+
+        // Attempt 2: 2-phase fallback (unmirror all, then mirror slaves onto newMaster, rolling back on failure).
+        guard ops.unmirrorAll(mirrorSet, verbose) else {
+            return .unchanged
+        }
+
+        if ops.applyMirror(newMaster, mirrorSet) {
+            return .switched
+        }
+        if verbose { log("Display: 2-phase remirror failed; rolling back to previous master \(previousMaster).") }
+        if ops.applyMirror(previousMaster, mirrorSet) {
+            return .unchanged
+        }
+        if verbose {
+            log("Display: rollback to previous master \(previousMaster) failed; display set left unmirrored.")
+        }
+        return .leftUnmirrored
+    }
+}
+
 // MARK: - Localization
 
 private enum L10n {
@@ -577,6 +849,15 @@ private enum L10n {
     static var audioRouted: String {
         isChinese ? "音频已切换至 KVM" : "Using KVM audio"
     }
+    static var displayTitle: String {
+        isChinese ? "显示优化" : "Display Optimization"
+    }
+    static var displaySubtitle: String {
+        isChinese ? "优化镜像显示以适配 KVM" : "Optimize mirrored display for KVM"
+    }
+    static var displayOptimized: String {
+        isChinese ? "显示已优化至 KVM" : "Optimized for KVM display"
+    }
     static var restore: String {
         isChinese ? "还原" : "Restore"
     }
@@ -594,16 +875,20 @@ private final class HelperState: ObservableObject {
     @Published var isEnabled: Bool
     @Published var clipboardEnabled: Bool
     @Published var audioSwitchingEnabled: Bool
+    @Published var displayOptimizationEnabled: Bool
     @Published var launchAtLogin: Bool
     @Published var needsAccessibility: Bool
     @Published var isAudioRouted: Bool
+    @Published var isDisplayOptimized: Bool
     let versionText: String
 
     var onToggleEnabled: ((Bool) -> Void)?
     var onToggleClipboard: ((Bool) -> Void)?
     var onToggleAudio: ((Bool) -> Void)?
+    var onToggleDisplay: ((Bool) -> Void)?
     var onToggleLaunchAtLogin: ((Bool) -> Void)?
     var onRestoreAudio: (() -> Void)?
+    var onRestoreDisplay: (() -> Void)?
     var onOpenAccessibility: (() -> Void)?
     var onQuit: (() -> Void)?
 
@@ -611,17 +896,21 @@ private final class HelperState: ObservableObject {
         isEnabled: Bool,
         clipboardEnabled: Bool,
         audioSwitchingEnabled: Bool,
+        displayOptimizationEnabled: Bool,
         launchAtLogin: Bool,
         needsAccessibility: Bool,
         isAudioRouted: Bool,
+        isDisplayOptimized: Bool,
         versionText: String
     ) {
         self.isEnabled = isEnabled
         self.clipboardEnabled = clipboardEnabled
         self.audioSwitchingEnabled = audioSwitchingEnabled
+        self.displayOptimizationEnabled = displayOptimizationEnabled
         self.launchAtLogin = launchAtLogin
         self.needsAccessibility = needsAccessibility
         self.isAudioRouted = isAudioRouted
+        self.isDisplayOptimized = isDisplayOptimized
         self.versionText = versionText
     }
 }
@@ -704,6 +993,18 @@ private struct HelperMenuView: View {
                     ),
                     active: isActive
                 )
+
+                FeatureToggleRow(
+                    symbol: "display.2",
+                    tint: .purple,
+                    title: L10n.displayTitle,
+                    subtitle: L10n.displaySubtitle,
+                    isOn: Binding(
+                        get: { state.displayOptimizationEnabled },
+                        set: { state.onToggleDisplay?($0) }
+                    ),
+                    active: isActive
+                )
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 8)
@@ -729,6 +1030,29 @@ private struct HelperMenuView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(Color.green.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if state.isDisplayOptimized {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(Color.purple)
+                        .frame(width: 7, height: 7)
+                    Text(L10n.displayOptimized)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    Button(L10n.restore) {
+                        state.onRestoreDisplay?()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(Color.purple.opacity(0.13), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
                 .transition(.opacity.combined(with: .move(edge: .top)))
@@ -790,6 +1114,7 @@ private struct HelperMenuView: View {
         }
         .frame(width: 264)
         .animation(.easeInOut(duration: 0.18), value: state.isAudioRouted)
+        .animation(.easeInOut(duration: 0.18), value: state.isDisplayOptimized)
         .animation(.easeInOut(duration: 0.18), value: state.needsAccessibility)
     }
 }
@@ -841,6 +1166,7 @@ private struct FeatureToggleRow: View {
 private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
     private static let clipboardPrefKey = "feature.clipboardEnabled"
     private static let audioPrefKey = "feature.audioSwitchingEnabled"
+    private static let displayPrefKey = "feature.displayOptimizationEnabled"
 
     private let receiver: TunnelTap
     private let state: HelperState
@@ -854,16 +1180,20 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         let defaults = UserDefaults.standard
         let clipboard = defaults.object(forKey: Self.clipboardPrefKey) != nil ? defaults.bool(forKey: Self.clipboardPrefKey) : true
         let audio = defaults.object(forKey: Self.audioPrefKey) != nil ? defaults.bool(forKey: Self.audioPrefKey) : true
+        let display = defaults.object(forKey: Self.displayPrefKey) != nil ? defaults.bool(forKey: Self.displayPrefKey) : true
         self.receiver.clipboardEnabled = clipboard
         self.receiver.audioSwitchingEnabled = audio
+        self.receiver.displayOptimizationEnabled = display
         let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         self.state = HelperState(
             isEnabled: true,
             clipboardEnabled: clipboard,
             audioSwitchingEnabled: audio,
+            displayOptimizationEnabled: display,
             launchAtLogin: SMAppService.mainApp.status == .enabled,
             needsAccessibility: true,
             isAudioRouted: false,
+            isDisplayOptimized: false,
             versionText: shortVersion.isEmpty ? "" : "v\(shortVersion)"
         )
     }
@@ -880,7 +1210,10 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         state.onToggleEnabled = { [weak self] enabled in
             guard let self else { return }
             self.receiver.isPaused = !enabled
-            if !enabled { AudioDeviceSwitcher.resetAll(verbose: true) }
+            if !enabled {
+                AudioDeviceSwitcher.resetAll(verbose: true)
+                DisplayOptimizer.restore(verbose: true)
+            }
             self.refreshUI()
         }
         state.onToggleClipboard = { [weak self] enabled in
@@ -894,6 +1227,13 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
             self.receiver.audioSwitchingEnabled = enabled
             UserDefaults.standard.set(enabled, forKey: Self.audioPrefKey)
             if !enabled { AudioDeviceSwitcher.resetAll(verbose: true) }
+            self.refreshUI()
+        }
+        state.onToggleDisplay = { [weak self] enabled in
+            guard let self else { return }
+            self.receiver.displayOptimizationEnabled = enabled
+            UserDefaults.standard.set(enabled, forKey: Self.displayPrefKey)
+            if !enabled { DisplayOptimizer.restore(verbose: true) }
             self.refreshUI()
         }
         state.onToggleLaunchAtLogin = { [weak self] enabled in
@@ -912,6 +1252,9 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         state.onRestoreAudio = {
             AudioDeviceSwitcher.resetAll(verbose: true)
         }
+        state.onRestoreDisplay = {
+            DisplayOptimizer.restore(verbose: true)
+        }
         state.onOpenAccessibility = { [weak self] in
             self?.popover.performClose(nil)
             self?.openAccessibilitySettings()
@@ -921,6 +1264,9 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         AudioDeviceSwitcher.onStateChange = { [weak self] in
+            DispatchQueue.main.async { self?.refreshUI() }
+        }
+        DisplayOptimizer.onStateChange = { [weak self] in
             DispatchQueue.main.async { self?.refreshUI() }
         }
 
@@ -936,6 +1282,7 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         AudioDeviceSwitcher.resetAll()
+        DisplayOptimizer.restore()
         permissionTimer?.invalidate()
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         receiver.stop()
@@ -1006,8 +1353,10 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
         state.isEnabled = !receiver.isPaused
         state.clipboardEnabled = receiver.clipboardEnabled
         state.audioSwitchingEnabled = receiver.audioSwitchingEnabled
+        state.displayOptimizationEnabled = receiver.displayOptimizationEnabled
         state.launchAtLogin = SMAppService.mainApp.status == .enabled
         state.isAudioRouted = AudioDeviceSwitcher.isAudioRouted
+        state.isDisplayOptimized = DisplayOptimizer.isDisplayOptimized
 
         statusItem?.button?.image = Self.makeMenuBarIcon(paused: !needsAccessibility && receiver.isPaused, warning: needsAccessibility)
         statusItem?.button?.image?.accessibilityDescription = "KVMobile Helper"
@@ -1079,6 +1428,7 @@ private final class HelperAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quitApp() {
         AudioDeviceSwitcher.resetAll()
+        DisplayOptimizer.restore()
         NSApplication.shared.terminate(nil)
     }
 }
@@ -1115,10 +1465,70 @@ private func runSelfTest() -> Int32 {
 
     let textEncoded = encodePacket([0x11] + Array("你好世界 🚀".utf8))
     let cmdEncoded = encodePacket([0x20] + Array("mic:on:nanokvm".utf8))
+    let dispOnEncoded = encodePacket([0x20] + Array("disp:on:comet".utf8))
+    let dispOffEncoded = encodePacket([0x20] + Array("disp:off".utf8))
+
+    let mirrorSets = DisplayOptimizer.groupMirrorSets([
+        DisplayOptimizer.DisplayMirrorEntry(id: 1, inMirrorSet: true, mirrors: kCGNullDirectDisplay),
+        DisplayOptimizer.DisplayMirrorEntry(id: 2, inMirrorSet: true, mirrors: 1),
+        DisplayOptimizer.DisplayMirrorEntry(id: 3, inMirrorSet: false, mirrors: kCGNullDirectDisplay),
+        DisplayOptimizer.DisplayMirrorEntry(id: 10, inMirrorSet: true, mirrors: kCGNullDirectDisplay),
+        DisplayOptimizer.DisplayMirrorEntry(id: 11, inMirrorSet: true, mirrors: 10),
+    ])
+    let sortedSets = mirrorSets.map { $0.sorted() }.sorted { ($0.first ?? 0) < ($1.first ?? 0) }
+
+    let rollbackSucceeded = DisplayOptimizer.setMirrorMaster(
+        2,
+        previousMaster: 1,
+        in: [1, 2],
+        ops: DisplayOptimizer.MirrorOperations(
+            singleTransactionSwap: { _, _, _ in false },
+            unmirrorAll: { _, _ in true },
+            applyMirror: { master, _ in master == 1 }
+        ),
+        verbose: false
+    )
+    let failingOperations = DisplayOptimizer.MirrorOperations(
+        singleTransactionSwap: { _, _, _ in false },
+        unmirrorAll: { _, _ in true },
+        applyMirror: { _, _ in false }
+    )
+
+    let extended = [1, 2].map {
+        DisplayOptimizer.DisplayMirrorEntry(id: UInt32($0), inMirrorSet: false, mirrors: kCGNullDirectDisplay)
+    }
+    let optimized = [
+        DisplayOptimizer.DisplayMirrorEntry(id: 1, inMirrorSet: true, mirrors: 2),
+        DisplayOptimizer.DisplayMirrorEntry(id: 2, inMirrorSet: true, mirrors: kCGNullDirectDisplay),
+    ]
+    var swaps: [CGDirectDisplayID] = []
+    var repairs: [CGDirectDisplayID] = []
+    let operations = DisplayOptimizer.MirrorOperations(
+        singleTransactionSwap: { master, _, _ in swaps.append(master); return true },
+        unmirrorAll: { _, _ in false },
+        applyMirror: { master, _ in repairs.append(master); return true }
+    )
+    var saved = DisplayOptimizer.Restoration(originalMaster: 1, members: [1, 2], optimizedMaster: 2)
+    guard saved.restore(in: extended, ops: operations, verbose: false), swaps.isEmpty, repairs.isEmpty,
+          saved.restore(in: optimized, ops: operations, verbose: false), swaps == [1], repairs.isEmpty
+    else {
+        fputs("Self-test failed: a manual display change must take precedence.\n", stderr)
+        return 1
+    }
+    guard !saved.restore(in: optimized, ops: failingOperations, verbose: false),
+          saved.leftUnmirrored,
+          saved.restore(in: extended, ops: operations, verbose: false), repairs == [1] else {
+        fputs("Self-test failed: failed rollback must remain recoverable.\n", stderr)
+        return 1
+    }
 
     guard TunnelDecoder.decode(textEncoded) == .text("你好世界 🚀", pressesReturn: true),
           TunnelDecoder.decode(cmdEncoded) == .command("mic:on:nanokvm"),
-          TunnelDecoder.decode(textEncoded + "a") == nil
+          TunnelDecoder.decode(dispOnEncoded) == .command("disp:on:comet"),
+          TunnelDecoder.decode(dispOffEncoded) == .command("disp:off"),
+          TunnelDecoder.decode(textEncoded + "a") == nil,
+          sortedSets == [[1, 2], [10, 11]],
+          rollbackSucceeded == .unchanged
     else {
         fputs("Self-test failed.\n", stderr)
         return 1
